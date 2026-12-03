@@ -160,3 +160,15 @@ def test_sanitize_reply_breaks_mentions_and_truncates():
     assert sanitize_reply("@Эхо сделай x@y.com @ kiro", 100) == "@\u200bЭхо сделай x@y.com @ kiro"
     assert sanitize_reply("a" * 50, 10) == "a" * 9 + "…"
     assert sanitize_reply("  \n ", 10) == ""
+
+
+@run_async
+async def test_wake_reads_beyond_one_page(client, fake, store, settings):
+    for i in range(1, 150):
+        fake.add_message(SID, text=f"m{i}", author="GHUMAN", to=[client.account], eid=i)
+    status = await run_wake(
+        SID, client=client, store=store, settings=settings, harness=EchoHarness()
+    )
+    assert status == "posted"
+    assert "реплик от людей — 149" in fake.turns[-1][1]["text"]
+    assert store.get_topic(SID).last_event_id == 149

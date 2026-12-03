@@ -80,3 +80,14 @@ async def test_download_attachment_streams_bytes(client, fake):
     fake.attachments["a1"] = b"hello"
     data = await client.download_attachment({"id": "a1", "name": "t.txt", "size": 5}, limit=10)
     assert data == b"hello"
+
+
+@run_async
+async def test_session_all_follows_pages_of_100(client, fake):
+    for i in range(1, 251):
+        fake.add_message("s-long", text=f"m{i}", author="GHUMAN", to=[client.account], eid=i)
+    data = await client.session_all("s-long", after=0)
+    ids = [e["id"] for e in data["events"]]
+    assert len(ids) == 250 and ids[0] == 1 and ids[-1] == 250
+    data = await client.session_all("s-long", after=240)
+    assert [e["id"] for e in data["events"]] == list(range(241, 251))

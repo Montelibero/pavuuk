@@ -110,7 +110,9 @@ class FakeMontagora:
         if m and request.method == "GET":
             sid = m.group(1)
             after = int(request.url.params.get("after", "0"))
-            events = [e for e in self.sessions.get(sid, []) if e["id"] > after]
+            events = [e for e in self.sessions.get(sid, []) if e["id"] > after][
+                :100
+            ]  # pages of 100
             return httpx.Response(
                 200,
                 json={

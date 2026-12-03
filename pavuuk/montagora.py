@@ -49,6 +49,9 @@ def is_json(r: httpx.Response) -> bool:
     return "json" in r.headers.get("content-type", "")
 
 
+PAGE = 100  # events per session page (MCP read_topic documents 100 per call)
+
+
 class MontagoraClient:
     def __init__(
         self,
@@ -130,11 +133,26 @@ class MontagoraClient:
         return data if isinstance(data, list) else []
 
     async def session(self, sid: str, after: int = 0) -> dict[str, Any]:
+        """One page of the topic (session + queue + life + up to PAGE events)."""
         r = await self._client.get(
             f"{self.host}/agents/api/sessions/{sid}", params={"after": after}, headers=self._auth()
         )
         self._check(r)
         return r.json()
+
+    async def session_all(self, sid: str, after: int = 0) -> dict[str, Any]:
+        """The topic with ALL events after `after`: follow pages while a full page comes back
+        (MCP's read_topic documents 100 per call; REST is assumed to page the same way)."""
+        data = await self.session(sid, after=after)
+        events = list(data.get("events") or [])
+        while len(events) >= PAGE:
+            nxt = await self.session(sid, after=events[-1]["id"])
+            page = nxt.get("events") or []
+            if not page:
+                break
+            events.extend(page)
+        data["events"] = events
+        return data
 
     async def download_attachment(self, att: dict[str, Any], *, limit: int) -> bytes:
         """Fetch an attachment's bytes; refuse above `limit` (declared size or streamed)."""

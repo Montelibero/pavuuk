@@ -30,7 +30,7 @@ async def run_wake(
     t0 = time.time()
     topic = store.get_topic(sid)
     after = topic.last_event_id if topic else 0
-    sess = await client.session(sid, after=after)
+    sess = await client.session_all(sid, after=after)
     info = sess.get("session") or {}
     topic = store.upsert_topic(sid, title=info.get("title"), owner=info.get("owner"))
 
