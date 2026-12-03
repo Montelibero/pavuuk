@@ -47,6 +47,7 @@ class HarnessInput:
     first_wake: bool = False
     history_dir: Path | None = None  # relative to workdir: topic.md (readable) + events.jsonl (raw)
     session_id: str | None = None  # harness session to resume (None = start one)
+    note: str | None = None  # something the agent must know about this run (quota hit, etc.)
 
 
 @dataclass
@@ -128,6 +129,8 @@ def format_task(inp: HarnessInput) -> str:
             f"{inp.history_dir}/events.jsonl (сырые события). "
             "Если нужно что-то старое — ищи по файлу (grep), не читай его целиком."
         )
+    if inp.note:
+        out.append(f"Примечание навеса: {inp.note}")
     out.append("")
     out.append("## Реплики:")
     for m in inp.messages:

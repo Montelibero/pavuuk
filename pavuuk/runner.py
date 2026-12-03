@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import shutil
 import time
 import uuid
 from pathlib import Path
@@ -136,6 +137,7 @@ async def run_wake(
         first_wake,
     )
 
+    cleaned = _enforce_disk_quota(settings.topic_dir(sid), settings.topic_disk_quota_mb)
     await _save_attachments(attachments, inbox_dir, client=client, settings=settings)
 
     hist_rel = hist_dir.relative_to(workdir)
@@ -153,6 +155,11 @@ async def run_wake(
         first_wake=first_wake,
         history_dir=hist_rel,
         session_id=topic.session_id,
+        note=(
+            "Диск темы превысил квоту: рабочие файлы удалены (кроме history/ и inbox/)."
+            if cleaned
+            else None
+        ),
     )
     (run_dir / "task.md").write_text(format_task(inp), encoding="utf-8")
 
@@ -239,6 +246,45 @@ def _append_history(hist_dir: Path, events: list[dict[str, Any]], lines_before: 
                 brief = json.dumps(d, ensure_ascii=False)[:200]
                 md.write(f"[{_fmt_ts(e.get('ts'))}] #{e['id']} {method} {brief}\n")
     return lines_before + lines
+
+
+def _dir_size_mb(path: Path) -> int:
+    total = 0
+    for p in path.rglob("*"):
+        try:
+            if p.is_file() and not p.is_symlink():
+                total += p.stat().st_size
+        except OSError:
+            continue
+    return total // (1024 * 1024)
+
+
+def _enforce_disk_quota(topic_dir: Path, quota_mb: int) -> bool:
+    """work/ + home/ above the quota -> drop work/ (keeping history/ and inbox/), then snapshots.
+    Returns True when something was removed (the task tells the agent)."""
+    if _dir_size_mb(topic_dir) <= quota_mb:
+        return False
+    log.warning("topic %s over disk quota (%d MB): cleaning", topic_dir.name, quota_mb)
+    work = topic_dir / "work"
+    for p in work.iterdir() if work.exists() else []:
+        if p.name in ("history", "inbox"):
+            continue
+        _rm(p)
+    if _dir_size_mb(topic_dir) <= quota_mb:
+        return True
+    for sub in ("snapshots", "workspaces"):
+        _rm(topic_dir / "home" / sub)
+    return True
+
+
+def _rm(p: Path) -> None:
+    if p.is_dir() and not p.is_symlink():
+        shutil.rmtree(p, ignore_errors=True)
+    else:
+        try:
+            p.unlink()
+        except OSError:
+            pass
 
 
 async def _save_attachments(

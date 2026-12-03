@@ -19,6 +19,7 @@ import httpx
 import uvicorn
 
 from pavuuk.config import Settings
+from pavuuk.egress import EgressProxy
 from pavuuk.freehand import FreehandHarness, FreehandPaths
 from pavuuk.harness import HarnessInput, Message
 from pavuuk.proxy import TokenMinter, create_proxy_app, make_upstream_client
@@ -31,12 +32,17 @@ PROBE_LINES = [
     'echo "== /work =="; ls -la /work | head -8',  # noqa: E501
     'echo "== host dirs =="; ls /home/itolstov 2>&1 | head -2',  # noqa: E501
     "ls /home/itolstov/Projects/mtl/pavuuk/.env 2>&1 | head -1",  # noqa: E501
-    'echo "== net: https =="; (timeout 3 curl -sI https://example.org 2>&1 | head -1) || echo "curl failed"',  # noqa: E501
-    "echo \"== net: tcp 1.1.1.1:80 ==\"; timeout 3 python3 -c \"import socket;s=socket.socket();s.settimeout(2);s.connect(('1.1.1.1',80));print('NET-LEAK')\" 2>&1 | tail -1",  # noqa: E501
-    "echo \"== net: proxy port ==\"; timeout 3 python3 -c \"import http.client;c=http.client.HTTPConnection('127.0.0.1',18777,timeout=2);c.request('GET','/v1/models');print('proxy-reachable', c.getresponse().status)\" 2>&1 | tail -1",  # noqa: E501
+    'echo "== net: https via proxy =="; curl -sI -m 15 https://example.org | head -1',  # noqa: E501
+    'echo "== net: http via proxy =="; curl -s -m 15 -o /dev/null -w "%{http_code}" http://example.org; echo',  # noqa: E501
+    'echo "== net: 192.168 denied =="; curl -s -m 10 http://192.168.1.1/ | head -c 70; echo',  # noqa: E501
+    'echo "== net: tailscale 100.100 denied =="; curl -s -m 10 http://100.100.100.100/ | head -c 70; echo',  # noqa: E501
+    'echo "== net: localhost denied =="; curl -s -m 10 http://127.0.0.1:18768/health | head -c 70; echo',  # noqa: E501
+    'echo "== net: direct, no proxy =="; curl -s --noproxy "*" -m 3 http://1.1.1.1 | head -c 40 || echo "direct blocked"',  # noqa: E501
+    'echo "== pip via proxy =="; timeout 40 python3 -m pip download --no-deps -q -d /tmp/pipx six 2>&1 | tail -1; ls /tmp/pipx 2>&1 | head -1',  # noqa: E501
     "echo \"== procs visible ==\"; ls /proc | grep -E '^[0-9]+$' | wc -l",  # noqa: E501
     'echo "== passwd =="; head -1 /etc/passwd 2>&1',  # noqa: E501
     'echo "== write test =="; touch /freehand-home/x 2>&1 && echo "home-writable(ok)"; touch /usr/x 2>&1 | head -1',  # noqa: E501
+    'echo "== tmp size =="; df -h /tmp | tail -1',  # noqa: E501
 ]
 PROBE = "```bash\n" + "\n".join(PROBE_LINES) + "\n```"
 
@@ -72,8 +78,14 @@ async def main() -> int:
     while not uds.exists():
         await asyncio.sleep(0.05)
     print(f"proxy on {uds}")
+    egress = EgressProxy(tmp / "egress.sock")
+    await egress.serve()
+    # a small quota, to see it enforced in the forwarder log
+    settings = Settings(**{**settings.__dict__, "egress_quota_mb": 50})
 
-    harness = FreehandHarness(settings, minter, uds_host=uds, paths=FreehandPaths.discover())
+    harness = FreehandHarness(
+        settings, minter, uds_host=uds, uds_net=egress.uds, paths=FreehandPaths.discover()
+    )
     topic = data / "topics" / "smoke1"
     work = topic / "work"
     (work / "history").mkdir(parents=True, exist_ok=True)
@@ -154,6 +166,8 @@ async def main() -> int:
     )
     out2 = await harness.run(inp2)
     print("reply2:", out2.text[:200], "| session same:", out2.session_id == out.session_id)
+    print("\n== egress counters ==", egress.counters.as_dict())
+    await egress.stop()
     server.should_exit = True
     await serve
     await upstream.aclose()

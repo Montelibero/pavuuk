@@ -27,10 +27,12 @@ from .proxy import TokenMinter
 log = logging.getLogger("pavuuk.freehand")
 
 FORWARDER_PORT = 18777
+FORWARDER_PORT_NET = 18778
 SANDBOX_WORK = "/work"
 SANDBOX_HOME = "/freehand-home"
 SANDBOX_SESSION = "/session"
-SANDBOX_UDS = "/session/egress_proxy.sock"
+SANDBOX_UDS = "/session/llm_proxy.sock"
+SANDBOX_UDS_NET = "/session/egress_net.sock"
 TOKEN_ENV = "PAVUUK_PROXY_KEY"
 
 
@@ -93,8 +95,18 @@ def build_argv(
     uds_host: Path,
     resume: str | None,
     model: str,
+    uds_net: Path | None = None,
+    quota_bytes: int = 0,
+    tmpfs_mb: int = 512,
+    cpu_time_sec: int = 1800,
+    max_file_mb: int = 500,
+    max_procs: int = 256,
 ) -> tuple[list[str], list[str]]:
-    """Returns (argv_without_secret, secret_args) — the latter go through a memfd `--args` fd."""
+    """Returns (argv_without_secret, secret_args) — the latter go through a memfd `--args` fd.
+
+    Network: the LLM proxy through `uds_host` always; the internet through `uds_net` (egress
+    proxy, internal ranges denied) when given. Everything else is unreachable from inside.
+    """
     for p in (workdir, home, run_dir):
         p.mkdir(parents=True, exist_ok=True)
     py = paths.tool_dir / "bin" / "python"
@@ -113,13 +125,20 @@ def build_argv(
     if resume:
         fh_args += ["--resume", resume]
     fh_args += ["-p", "-"]
-    inner = (
+    fwd = (
         f"{py} /runner/forwarder.py --uds {SANDBOX_UDS} --port {FORWARDER_PORT} "
-        f"--ready {SANDBOX_SESSION}/forwarder.ready &\n"
-        f"for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do "
-        f"[ -e {SANDBOX_SESSION}/forwarder.ready ] && break; sleep 0.1; done\n"
-        f"exec {launcher_in} {' '.join(fh_args)}"
+        f"--uds-net {SANDBOX_UDS_NET} --port-net {FORWARDER_PORT_NET} "
+        f"--quota-bytes {quota_bytes} --ready {SANDBOX_SESSION}/forwarder.ready &\n"
     )
+    wait = (
+        f"for i in $(seq 1 40); do [ -e {SANDBOX_SESSION}/forwarder.ready ] && break; "
+        f"sleep 0.1; done\n"
+    )
+    # ulimit -f is in 512-byte blocks (POSIX sh); the rest are seconds / counts.
+    limits = (
+        f"ulimit -t {cpu_time_sec} -f {max_file_mb * 2048} -u {max_procs} -n 4096 2>/dev/null\n"
+    )
+    inner = fwd + wait + limits + f"exec {launcher_in} {' '.join(fh_args)}"
     argv = [
         "bwrap",
         "--die-with-parent",
@@ -145,11 +164,18 @@ def build_argv(
         "usr/lib64",
         "/lib64",
     ]
-    for etc in _existing(["/etc/passwd", "/etc/group", "/etc/localtime"]):
+    for etc in _existing(
+        [
+            "/etc/passwd",
+            "/etc/group",
+            "/etc/localtime",
+            "/etc/ssl/certs",
+            "/etc/ca-certificates.conf",
+        ]
+    ):
         argv += ["--ro-bind", etc, etc]
     for p in (paths.tool_dir, paths.python_dir, paths.launcher):
         argv += ["--ro-bind", str(p), str(p)]
-    # The launcher lives under ~/.local/bin; its parent dir need not exist inside, only the file.
     argv += [
         "--ro-bind",
         str(paths.forwarder),
@@ -158,6 +184,8 @@ def build_argv(
         "/proc",
         "--dev",
         "/dev",
+        "--size",
+        str(tmpfs_mb * 1024 * 1024),
         "--tmpfs",
         "/tmp",
         "--bind",
@@ -172,63 +200,61 @@ def build_argv(
         "--ro-bind",
         str(uds_host),
         SANDBOX_UDS,
-        "--setenv",
+    ]
+    env: list[str] = [
         "HOME",
         SANDBOX_HOME,
-        "--setenv",
         "FREEHAND_HOME",
         SANDBOX_HOME,
-        "--setenv",
         "USER",
         "runner",
-        "--setenv",
         "LOGNAME",
         "runner",
-        "--setenv",
         "PATH",
         "/usr/bin:/bin",
-        "--setenv",
         "LANG",
         "C.UTF-8",
-        "--setenv",
         "TMPDIR",
         "/tmp",
-        "--setenv",
         "TERM",
         "dumb",
-        "--setenv",
         "NO_COLOR",
         "1",
-        "--setenv",
+        "NO_PROXY",
+        "127.0.0.1,localhost",
+        "no_proxy",
+        "127.0.0.1,localhost",
         "GIT_CONFIG_NOSYSTEM",
         "1",
-        "--setenv",
         "GIT_CONFIG_GLOBAL",
         "/dev/null",
-        "--setenv",
         "GIT_TERMINAL_PROMPT",
         "0",
-        "--setenv",
         "GIT_AUTHOR_NAME",
         "Pavuuk",
-        "--setenv",
         "GIT_AUTHOR_EMAIL",
         "pavuuk@localhost",
-        "--setenv",
         "GIT_COMMITTER_NAME",
         "Pavuuk",
-        "--setenv",
         "GIT_COMMITTER_EMAIL",
         "pavuuk@localhost",
-        "--chdir",
-        SANDBOX_WORK,
-        "--args",
-        "__FD__",
-        "--",
-        "/bin/sh",
-        "-c",
-        inner,
     ]
+    if uds_net is not None:
+        argv += ["--ro-bind", str(uds_net), SANDBOX_UDS_NET]
+        proxy = f"http://127.0.0.1:{FORWARDER_PORT_NET}"
+        env += [
+            "HTTP_PROXY",
+            proxy,
+            "HTTPS_PROXY",
+            proxy,
+            "http_proxy",
+            proxy,
+            "https_proxy",
+            proxy,
+        ]
+    for k, v in zip(env[0::2], env[1::2], strict=True):
+        argv += ["--setenv", k, v]
+    argv += ["--chdir", SANDBOX_WORK, "--args", "__FD__", "--", "/bin/sh", "-c", inner]
     return argv, ["--setenv", TOKEN_ENV, "__TOKEN__"]
 
 
@@ -242,12 +268,14 @@ class FreehandHarness:
         *,
         uds_host: Path,
         paths: FreehandPaths | None = None,
+        uds_net: Path | None = None,
     ) -> None:
         if not shutil.which("bwrap"):
             raise HarnessError("bwrap (bubblewrap) is required")
         self.settings = settings
         self.minter = minter
         self.uds_host = Path(uds_host)
+        self.uds_net = Path(uds_net) if uds_net else None
         self.paths = paths or FreehandPaths.discover()
         self.model = settings.llm_models[0] if settings.llm_models else "mock-a"
 
@@ -271,6 +299,11 @@ class FreehandHarness:
             uds_host=self.uds_host,
             resume=inp.session_id,
             model=self.model,
+            uds_net=self.uds_net,
+            quota_bytes=self.settings.egress_quota_mb * 1024 * 1024,
+            tmpfs_mb=self.settings.tmpfs_mb,
+            cpu_time_sec=int(self.settings.run_timeout),
+            max_file_mb=self.settings.max_file_mb,
         )
         (inp.run_dir / "bwrap.argv").write_text(
             json.dumps([a if a != "__FD__" else "<fd>" for a in argv], indent=1), encoding="utf-8"

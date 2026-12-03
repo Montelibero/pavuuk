@@ -46,7 +46,13 @@ class Settings:
     context_messages: int = (
         10  # last N messages of a topic in the context; full history stays on disk
     )
-    run_timeout: float = 600.0  # one harness run, seconds
+    run_timeout: float = 1800.0  # one harness run, seconds (builds take time)
+    # sandbox resources (docs/design.md §4.2): the bubble must not starve others
+    egress_quota_mb: int = 2048  # internet bytes per run, enforced by the in-sandbox forwarder
+    tmpfs_mb: int = 512  # /tmp inside the sandbox is RAM: bound it
+    max_file_mb: int = 500  # RLIMIT_FSIZE inside the sandbox
+    max_procs: int = 256
+    topic_disk_quota_mb: int = 2000  # work/ + home/ per topic; exceeded -> work/ is cleaned
     # LLM proxy (docs/design.md §5)
     llm_base_url: str = ""  # OpenAI-compatible router, e.g. https://router.internal/v1
     llm_api_key: str = ""  # lives only here and in the proxy's memory
@@ -81,7 +87,12 @@ class Settings:
             max_reply_chars=_int("MAX_REPLY_CHARS", 4000),
             max_attachment_bytes=_int("MAX_ATTACHMENT_BYTES", 10 * 1024 * 1024),
             context_messages=_int("CONTEXT_MESSAGES", 10),
-            run_timeout=_float("RUN_TIMEOUT", 600.0),
+            run_timeout=_float("RUN_TIMEOUT", 1800.0),
+            egress_quota_mb=_int("EGRESS_QUOTA_MB", 2048),
+            tmpfs_mb=_int("TMPFS_MB", 512),
+            max_file_mb=_int("MAX_FILE_MB", 500),
+            max_procs=_int("MAX_PROCS", 256),
+            topic_disk_quota_mb=_int("TOPIC_DISK_QUOTA_MB", 2000),
             llm_base_url=os.environ.get("LLM_BASE_URL", "").strip(),
             llm_api_key=os.environ.get("LLM_API_KEY", "").strip(),
             llm_models=tuple(
@@ -103,6 +114,14 @@ class Settings:
             exec_max_calls=_int("EXEC_MAX_CALLS", 40),
             exec_max_usd=_float("EXEC_MAX_USD", 3.0),
         )
+
+    @property
+    def egress_uds(self) -> Path | None:
+        """Second socket for internet egress; derived from PROXY_UDS when not set explicitly."""
+        raw = os.environ.get("PROXY_EGRESS_UDS", "").strip()
+        if raw:
+            return Path(raw)
+        return Path(self.proxy_uds + ".net") if self.proxy_uds else None
 
     @property
     def db_path(self) -> Path:

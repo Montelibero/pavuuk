@@ -18,6 +18,7 @@ from fastapi import FastAPI
 from . import __version__
 from .config import Settings
 from .dispatcher import Dispatcher
+from .egress import EgressProxy
 from .freehand import FreehandHarness
 from .harness import EchoHarness, Harness
 from .listener import listen_forever
@@ -29,7 +30,9 @@ from .store import Store
 log = logging.getLogger("pavuuk")
 
 
-def build_harness(settings: Settings, minter: TokenMinter, uds: Path | None) -> Harness:
+def build_harness(
+    settings: Settings, minter: TokenMinter, uds: Path | None, uds_net: Path | None
+) -> Harness:
     if settings.harness == "echo":
         return EchoHarness()
     if settings.harness == "freehand":
@@ -37,7 +40,7 @@ def build_harness(settings: Settings, minter: TokenMinter, uds: Path | None) -> 
             raise RuntimeError(
                 "freehand needs LLM_BASE_URL, LLM_API_KEY, LLM_MODELS and PROXY_UDS in .env"
             )
-        return FreehandHarness(settings, minter, uds_host=uds)
+        return FreehandHarness(settings, minter, uds_host=uds, uds_net=uds_net)
     raise ValueError(f"unknown harness {settings.harness!r} (echo | freehand)")
 
 
@@ -93,7 +96,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     settings.llm_base_url,
                     settings.llm_models,
                 )
-            harness = build_harness(settings, minter, uds)
+            egress = None
+            uds_net = settings.egress_uds
+            if uds_net is not None:  # internet for the sandbox, internal ranges denied
+                egress = EgressProxy(uds_net)
+                await egress.serve()
+            harness = build_harness(settings, minter, uds, uds_net)
 
             async def run_once(sid: str) -> str:
                 return await run_wake(
@@ -105,6 +113,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 listen_forever(client, dispatcher, settings), name="listener"
             )
             app.state.client, app.state.store, app.state.dispatcher = client, store, dispatcher
+            app.state.egress = egress
             log.info(
                 "pavuuk %s up: account=%s host=%s harness=%s data=%s",
                 __version__,
@@ -123,6 +132,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     proxy_server.should_exit = True
                 if proxy_task is not None:
                     await asyncio.gather(proxy_task, return_exceptions=True)
+                if egress is not None:
+                    await egress.stop()
                 if upstream is not None:
                     await upstream.aclose()
         store.close()
@@ -137,11 +148,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "account": app.state.client.account,
             "harness": settings.harness,
             "proxy": str(uds) if uds else None,
+            "egress": settings.egress_uds is not None,
         }
 
     @app.get("/stats")
     async def stats(user: str | None = None, hours: float | None = None) -> dict[str, Any]:
         d: Dispatcher = app.state.dispatcher
+        eg: EgressProxy | None = getattr(app.state, "egress", None)
         since = time.time() - hours * 3600 if hours else None
         totals = store.usage_totals(user=user, since=since)
         for t in totals:
@@ -153,6 +166,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "runs": store.run_counts(),
             "recent_runs": store.recent_runs(),
             "usage": totals,
+            "egress": eg.counters.as_dict() if eg else None,
         }
 
     return app
