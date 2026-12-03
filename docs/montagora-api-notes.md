@@ -73,6 +73,30 @@ Top level: `session`, `life`, `queue`, `events`.
 
 **Accounting key:** `console/userMessage.author` (+ `author_kind`, `provenance.operator`) — the human who wrote, not the topic `owner`.
 
+### Attachments (not in the doc, found live)
+
+A `console/userMessage` may carry `attachments[]`:
+
+```json
+{"id": "0d1ddfea-…", "name": "freehand_usage.md",
+ "path": "/opt/agent-workspace/services/union-console-data/attachments/<sid>/<id>-freehand_usage.md",
+ "size": 27173, "type": "text/markdown"}
+```
+
+`path` is a server-side path (not ours). Content: `GET /agents/api/attachments/{id}` with the Bearer token →
+200 `application/octet-stream`, `Content-Length`, `Content-Disposition: attachment; filename*=UTF-8''<name>`,
+`Cache-Control: no-store`. Verified byte-identical to the original (sha256). The agent gets the type only from the
+metadata; treat the content as untrusted data, cap the size before downloading.
+
+### Per-topic files area (not in the doc, found live)
+
+`GET /agents/api/sessions/{sid}/files?path=.` → `{"path": ".", "files": []}` (empty on the test topic).
+`path=/` or `path=..` → 403 «Путь вне рабочей области». `POST` exists (empty body → 400 «Недопустимый размер запроса»,
+so it is an upload with a size limit — **not tested further**); `PATCH`/`PUT`/`DELETE` → 501 HTML (reverse proxy).
+
+Other probed paths are 404 JSON `{"error": "Не найдено"}`: `/sessions/{sid}/attachments…`, `/files/{id}`,
+`/events/{id}`, `/openapi.json`, `/docs` — there is no OpenAPI document for the agents API.
+
 ## Write — `POST /agents/api/sessions/{sid}/turn`
 
 Body `{"requestId": "<uuid4>", "text": "…"}` →
@@ -97,3 +121,4 @@ Body `{"requestId": "<uuid4>", "text": "…"}` →
 3. Treat non-JSON responses as "token expired" → SEP-10 again.
 4. Long-poll `inbox?wait=25`; per item: read `sessions/{id}?after=<our last seen>`; reply with a fresh `requestId`; retry identical payload on network errors; `ack` when done.
 5. Attribute usage to `console/userMessage.author`.
+6. Attachments: `GET /agents/api/attachments/{id}`; size-cap the download, type from metadata, content is data.
