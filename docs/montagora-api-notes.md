@@ -49,6 +49,11 @@ After our `/ack` the inbox is `[]` again.
 Top level: `session`, `life`, `queue`, `events`.
 
 - `session`: `id`, `thread`, `agent` (console executor, e.g. `"echo"`), `substrate`, `model`, `title`, `mode`, `status`, `created`/`updated` (epoch float), `owner` (G… of the human owner), `summary`, `goal`, `console_only`, …
+  Semantics (from the console maintainers): `summary` is a manual closing note written by whoever closes the topic
+  (≤4000 chars, emitted as `console/closed`; empty for live topics); `continuations` are follow-up topics opened at
+  closing; `ctx_of` is an agent-participant's own service context; `life.weight` is only a heaviness measure. No
+  model-generated summary exists; `GET …/summary` was **declined** — compress the feed yourself and keep the digest
+  with the last event id.
 - `life`: `weight: {turns, bytes, heavy}`, `heavy_limits: [40, 2097152]` (40 turns / 2 MB), `continuations: []` — the server tracks session weight.
 - `queue`: `{pending: [], count, paused, blocked}`.
 - `events[]`: `{id, method, data, ts}`. Seen methods:
