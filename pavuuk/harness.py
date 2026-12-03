@@ -37,6 +37,7 @@ class HarnessInput:
     sid: str
     title: str | None
     user: str  # accounting key: author of the message that woke us
+    exec_id: str  # this run's id: usage attribution and the proxy token's claim
     messages: list[Message]  # the context: see runner._select_context
     attachments: list[Attachment]  # attachments of the context messages
     workdir: Path
@@ -45,6 +46,7 @@ class HarnessInput:
     total_messages: int = 0  # message lines in the topic's history file
     first_wake: bool = False
     history_dir: Path | None = None  # relative to workdir: topic.md (readable) + events.jsonl (raw)
+    session_id: str | None = None  # harness session to resume (None = start one)
 
 
 @dataclass

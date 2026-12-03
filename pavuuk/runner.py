@@ -143,6 +143,7 @@ async def run_wake(
         sid=sid,
         title=topic.title,
         user=user,
+        exec_id=exec_id,
         messages=context,
         attachments=attachments,
         workdir=workdir,
@@ -151,6 +152,7 @@ async def run_wake(
         total_messages=hist_lines,
         first_wake=first_wake,
         history_dir=hist_rel,
+        session_id=topic.session_id,
     )
     (run_dir / "task.md").write_text(format_task(inp), encoding="utf-8")
 

@@ -1,31 +1,59 @@
-"""FastAPI app: /health, /stats on localhost; the listener runs in the lifespan."""
+"""FastAPI app: /health and /stats on localhost, the LLM proxy on a Unix socket,
+the listener in the lifespan."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 import httpx
+import uvicorn
 from fastapi import FastAPI
 
 from . import __version__
 from .config import Settings
 from .dispatcher import Dispatcher
+from .freehand import FreehandHarness
 from .harness import EchoHarness, Harness
 from .listener import listen_forever
 from .montagora import MontagoraClient
+from .proxy import TokenMinter, create_proxy_app, make_upstream_client
 from .runner import run_wake
 from .store import Store
 
 log = logging.getLogger("pavuuk")
 
 
-def build_harness(name: str) -> Harness:
-    if name == "echo":
+def build_harness(settings: Settings, minter: TokenMinter, uds: Path | None) -> Harness:
+    if settings.harness == "echo":
         return EchoHarness()
-    raise ValueError(f"unknown harness {name!r} (only 'echo' so far)")
+    if settings.harness == "freehand":
+        if not (settings.llm_base_url and settings.llm_api_key and settings.llm_models and uds):
+            raise RuntimeError(
+                "freehand needs LLM_BASE_URL, LLM_API_KEY, LLM_MODELS and PROXY_UDS in .env"
+            )
+        return FreehandHarness(settings, minter, uds_host=uds)
+    raise ValueError(f"unknown harness {settings.harness!r} (echo | freehand)")
+
+
+async def _serve_proxy(app: Any, uds: Path) -> tuple[asyncio.Task[None], Any]:
+    if uds.exists():
+        uds.unlink()
+    uds.parent.mkdir(parents=True, exist_ok=True)
+    cfg = uvicorn.Config(app, uds=str(uds), log_level="warning", lifespan="off", access_log=False)
+    server = uvicorn.Server(cfg)
+    task = asyncio.create_task(server.serve(), name="proxy-server")
+    for _ in range(100):  # wait for the socket
+        if uds.exists():
+            break
+        await asyncio.sleep(0.05)
+    os.chmod(uds, 0o660)
+    return task, server
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -40,7 +68,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         raise RuntimeError("STELLAR_SECRET is missing (.env)")
 
     store = Store(settings.db_path)
-    harness = build_harness(settings.harness)
+    minter = TokenMinter()
+    uds = Path(settings.proxy_uds) if settings.proxy_uds else None
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -52,6 +81,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 inbox_timeout=settings.inbox_timeout,
                 turn_retries=settings.turn_retries,
             )
+            harness = build_harness(settings, minter, uds)
+            proxy_task = proxy_server = None
+            if uds:
+                upstream = make_upstream_client(settings)
+                proxy_app = create_proxy_app(settings, store, minter, upstream)
+                proxy_task, proxy_server = await _serve_proxy(proxy_app, uds)
+                log.info(
+                    "llm proxy on %s -> %s (models: %s)",
+                    uds,
+                    settings.llm_base_url,
+                    settings.llm_models,
+                )
 
             async def run_once(sid: str) -> str:
                 return await run_wake(
@@ -77,31 +118,45 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 listener.cancel()
                 await asyncio.gather(listener, return_exceptions=True)
                 await dispatcher.drain()
+                if proxy_server is not None:
+                    proxy_server.should_exit = True
+                if proxy_task is not None:
+                    await asyncio.gather(proxy_task, return_exceptions=True)
+                await upstream.aclose() if uds else None
         store.close()
 
     app = FastAPI(title="pavuuk", version=__version__, lifespan=lifespan)
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
-        return {"status": "ok", "version": __version__, "account": app.state.client.account}
+        return {
+            "status": "ok",
+            "version": __version__,
+            "account": app.state.client.account,
+            "harness": settings.harness,
+            "proxy": str(uds) if uds else None,
+        }
 
     @app.get("/stats")
-    async def stats() -> dict[str, Any]:
+    async def stats(user: str | None = None, hours: float | None = None) -> dict[str, Any]:
         d: Dispatcher = app.state.dispatcher
+        since = time.time() - hours * 3600 if hours else None
+        totals = store.usage_totals(user=user, since=since)
+        for t in totals:
+            t["cost_usd"] = round(t.pop("cost_micro") / 1e6, 6)
         return {
             "account": app.state.client.account,
             "logged_in": app.state.client.logged_in,
             "active_wakes": d.active,
             "runs": store.run_counts(),
             "recent_runs": store.recent_runs(),
+            "usage": totals,
         }
 
     return app
 
 
 def main() -> None:
-    import uvicorn
-
     settings = Settings.from_env()
     host, _, port = settings.listen_admin.rpartition(":")
     uvicorn.run(

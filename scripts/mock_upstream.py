@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import re
 import time
 from typing import Any
 
@@ -71,7 +72,7 @@ def _tool_command(request: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
                 cmd_key = key
                 break
     if cmd_key is not None:
-        args[cmd_key] = "echo mock-bash-ran on $(hostname) in $(pwd)"
+        args[cmd_key] = _command_from_task(request) or "echo mock-bash-ran on $(hostname) in $(pwd)"
     # Fill other required fields with harmless defaults.
     for key in required:
         if key in args:
@@ -80,6 +81,16 @@ def _tool_command(request: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
         t = spec.get("type")
         args[key] = 30 if t in ("integer", "number") else (True if t == "boolean" else "x")
     return name, args
+
+
+def _command_from_task(request: dict[str, Any]) -> str | None:
+    """If the first user message carries a ```bash block, the mock runs that command (once)."""
+    first_user = next((m for m in request.get("messages") or [] if m.get("role") == "user"), {})
+    content = first_user.get("content")
+    if not isinstance(content, str):
+        return None
+    m = re.search(r"```bash\n(.*?)```", content, re.S)
+    return m.group(1).strip() if m else None
 
 
 def _final_text(model: str, request: dict[str, Any]) -> str:
