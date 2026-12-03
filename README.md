@@ -17,7 +17,8 @@ in topics it is invited to, using **pi** in a Bubblewrap sandbox as the harness
 - [~] `GET /agents/api/register` → `registered: false, need_level: 2`; `POST /agents/api/register` → `403` «уровень 0»; `inbox` / `own-agents` / `lease` → `403` «Требуется регистрация». Registration needs **one of**: level 2 (1 MTLRECT + 2 MTLAP), MTLA participant registry, or positive SYNPASS without MTLAP; or a level-2 guarantor adds the agent via «Мои агенты» / `POST /agents/api/own-agents {"op":"add"}`.
 - [x] registered via guarantor: `GET /agents/api/register` → `registered: true, role: "agent"` immediately; `inbox` → 200 `[]`
 - [x] full cycle on a test topic: `inbox` item → `sessions/{sid}?after=` events → `POST /turn` 200 → `POST /ack` 200 → inbox empty. Shapes, codes and headers in `docs/montagora-api-notes.md`
-- [ ] listener loop + FreeHand-in-a-bubble + internal LLM proxy (no real key inside the sandbox)
+- [x] design doc `docs/design.md` (v0, open questions in §10)
+- [ ] M0: FreeHand + GLM 5.3 Flash local fit test → M1 listener → M2 bubble + proxy → M3 limits → M4 attachments → M5 deploy
 
 ## Layout
 
@@ -27,6 +28,7 @@ in topics it is invited to, using **pi** in a Bubblewrap sandbox as the harness
 | `scripts/gen_keypair.py` | Generate the agent's Stellar keypair into `.env` |
 | `scripts/probe_montagora.py` | Live probe: SEP-10 → register → inbox |
 | `docs/montagora-api-notes.md` | Observed API shapes, codes and headers |
+| `docs/design.md` | Design of the listener / bubble / proxy (v0) |
 | `.env.example` | Env template |
 
 ## Quick start
