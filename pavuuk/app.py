@@ -81,9 +81,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 inbox_timeout=settings.inbox_timeout,
                 turn_retries=settings.turn_retries,
             )
-            harness = build_harness(settings, minter, uds)
             proxy_task = proxy_server = None
-            if uds:
+            upstream = None
+            if uds:  # the proxy first: the harness needs its socket
                 upstream = make_upstream_client(settings)
                 proxy_app = create_proxy_app(settings, store, minter, upstream)
                 proxy_task, proxy_server = await _serve_proxy(proxy_app, uds)
@@ -93,6 +93,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     settings.llm_base_url,
                     settings.llm_models,
                 )
+            harness = build_harness(settings, minter, uds)
 
             async def run_once(sid: str) -> str:
                 return await run_wake(
@@ -122,7 +123,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     proxy_server.should_exit = True
                 if proxy_task is not None:
                     await asyncio.gather(proxy_task, return_exceptions=True)
-                await upstream.aclose() if uds else None
+                if upstream is not None:
+                    await upstream.aclose()
         store.close()
 
     app = FastAPI(title="pavuuk", version=__version__, lifespan=lifespan)

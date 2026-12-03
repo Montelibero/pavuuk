@@ -250,14 +250,14 @@ class FreehandHarness:
         self.uds_host = Path(uds_host)
         self.paths = paths or FreehandPaths.discover()
         self.model = settings.llm_models[0] if settings.llm_models else "mock-a"
-        if not self.uds_host.exists():
-            raise HarnessError(
-                f"proxy socket {self.uds_host} does not exist (is the proxy running?)"
-            )
 
     async def run(self, inp: HarnessInput) -> HarnessOutput:
         from .harness import format_task
 
+        if not self.uds_host.exists():
+            raise HarnessError(
+                f"proxy socket {self.uds_host} does not exist (is the proxy running?)"
+            )
         home = inp.workdir.parent / "home"
         render_freehand_config(home, model=self.model)
         token = self.minter.mint(
