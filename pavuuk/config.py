@@ -21,6 +21,11 @@ def _float(name: str, default: float) -> float:
     return float(raw) if raw else default
 
 
+def _parse_multiplier(item: str) -> tuple[str, float]:
+    name, _, mult = item.partition(":")
+    return name.strip(), float(mult.strip() or 1.0)
+
+
 @dataclass(frozen=True)
 class Settings:
     # Montagora
@@ -33,14 +38,30 @@ class Settings:
     data_dir: Path = ROOT / "data"
     listen_admin: str = "127.0.0.1:18768"
     max_concurrent_runs: int = 2
-    harness: str = "echo"  # echo (no LLM) | freehand (later)
+    harness: str = "echo"  # echo (no LLM) | freehand (in bwrap, through the proxy)
     log_level: str = "INFO"
-    # reply shaping
+    # reply shaping and context
     max_reply_chars: int = 4000
     max_attachment_bytes: int = 10 * 1024 * 1024
     context_messages: int = (
-        10  # last N messages of a topic given to the harness; full history stays on disk
+        10  # last N messages of a topic in the context; full history stays on disk
     )
+    run_timeout: float = 600.0  # one harness run, seconds
+    # LLM proxy (docs/design.md §5)
+    llm_base_url: str = ""  # OpenAI-compatible router, e.g. https://router.internal/v1
+    llm_api_key: str = ""  # lives only here and in the proxy's memory
+    llm_models: tuple[str, ...] = ()  # ordered fallback chain, primary first
+    proxy_uds: str = ""  # e.g. /run/pavuuk/proxy.sock; empty = proxy disabled
+    upstream_ttfb_timeout: float = 30.0  # no first byte for this long -> next model
+    price_in_per_m: float = 1.0  # USD per 1M prompt tokens (cache miss), flash tier
+    price_cached_in_per_m: float = 0.1
+    price_out_per_m: float = 5.0
+    model_price_multipliers: tuple[tuple[str, float], ...] = ()
+    limit_usd_per_hour: float = 10.0
+    limit_usd_per_day: float = 100.0
+    limit_usd_per_week: float = 500.0
+    exec_max_calls: int = 40
+    exec_max_usd: float = 3.0
 
     @classmethod
     def from_env(cls, env_file: Path | None = None) -> Settings:
@@ -60,6 +81,27 @@ class Settings:
             max_reply_chars=_int("MAX_REPLY_CHARS", 4000),
             max_attachment_bytes=_int("MAX_ATTACHMENT_BYTES", 10 * 1024 * 1024),
             context_messages=_int("CONTEXT_MESSAGES", 10),
+            run_timeout=_float("RUN_TIMEOUT", 600.0),
+            llm_base_url=os.environ.get("LLM_BASE_URL", "").strip(),
+            llm_api_key=os.environ.get("LLM_API_KEY", "").strip(),
+            llm_models=tuple(
+                m.strip() for m in os.environ.get("LLM_MODELS", "").split(",") if m.strip()
+            ),
+            proxy_uds=os.environ.get("PROXY_UDS", "").strip(),
+            upstream_ttfb_timeout=_float("UPSTREAM_TTFB_TIMEOUT", 30.0),
+            price_in_per_m=_float("PRICE_IN_PER_M", 1.0),
+            price_cached_in_per_m=_float("PRICE_CACHED_IN_PER_M", 0.1),
+            price_out_per_m=_float("PRICE_OUT_PER_M", 5.0),
+            model_price_multipliers=tuple(
+                _parse_multiplier(m)
+                for m in os.environ.get("MODEL_PRICE_MULTIPLIERS", "").split(",")
+                if m.strip()
+            ),
+            limit_usd_per_hour=_float("LIMIT_USD_PER_HOUR", 10.0),
+            limit_usd_per_day=_float("LIMIT_USD_PER_DAY", 100.0),
+            limit_usd_per_week=_float("LIMIT_USD_PER_WEEK", 500.0),
+            exec_max_calls=_int("EXEC_MAX_CALLS", 40),
+            exec_max_usd=_float("EXEC_MAX_USD", 3.0),
         )
 
     @property

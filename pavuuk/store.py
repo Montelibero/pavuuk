@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS topics (
@@ -46,6 +46,25 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 CREATE INDEX IF NOT EXISTS runs_sid ON runs (sid, started);
 CREATE INDEX IF NOT EXISTS runs_user ON runs (user, started);
+CREATE TABLE IF NOT EXISTS usage (
+    id INTEGER PRIMARY KEY,
+    ts REAL NOT NULL,
+    user TEXT NOT NULL,
+    sid TEXT,
+    exec_id TEXT,
+    model TEXT NOT NULL,
+    status TEXT NOT NULL,
+    latency_ms INTEGER,
+    ttfb_ms INTEGER,
+    prompt_tokens INTEGER,
+    completion_tokens INTEGER,
+    cached_tokens INTEGER,
+    cost_micro INTEGER NOT NULL DEFAULT 0,
+    usage_source TEXT,
+    raw_json TEXT
+);
+CREATE INDEX IF NOT EXISTS usage_user_ts ON usage (user, ts);
+CREATE INDEX IF NOT EXISTS usage_exec ON usage (exec_id);
 """
 
 # (from_version, to_version, statements) applied in order on an existing database file.
@@ -57,7 +76,8 @@ _MIGRATIONS: list[tuple[int, int, list[str]]] = [
             "ALTER TABLE topics ADD COLUMN history_last_id INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE topics ADD COLUMN message_count INTEGER NOT NULL DEFAULT 0",
         ],
-    )
+    ),
+    (2, 3, []),  # usage table is created by the schema above (IF NOT EXISTS)
 ]
 
 
@@ -222,3 +242,61 @@ class Store:
             (limit,),
         ).fetchall()
         return [dict(r) for r in rows]
+
+    # -- usage -----------------------------------------------------------------------
+    def record_usage(self, row: dict) -> int:
+        cols = (
+            "ts",
+            "user",
+            "sid",
+            "exec_id",
+            "model",
+            "status",
+            "latency_ms",
+            "ttfb_ms",
+            "prompt_tokens",
+            "completion_tokens",
+            "cached_tokens",
+            "cost_micro",
+            "usage_source",
+            "raw_json",
+        )
+        cur = self._db.execute(
+            f"INSERT INTO usage ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
+            [row.get(c) for c in cols],
+        )
+        self._db.commit()
+        return int(cur.lastrowid or 0)
+
+    def user_cost_since(self, user: str, since: float) -> tuple[int, float | None]:
+        """(sum cost_micro, oldest ts) of a user's usage inside the window."""
+        row = self._db.execute(
+            "SELECT COALESCE(SUM(cost_micro), 0) AS c, MIN(ts) AS oldest FROM usage "
+            "WHERE user=? AND ts>?",
+            (user, since),
+        ).fetchone()
+        return int(row["c"]), row["oldest"]
+
+    def exec_spend(self, exec_id: str) -> tuple[int, int]:
+        """(calls, cost_micro) of one run so far."""
+        row = self._db.execute(
+            "SELECT COUNT(*) AS n, COALESCE(SUM(cost_micro), 0) AS c FROM usage WHERE exec_id=?",
+            (exec_id,),
+        ).fetchone()
+        return int(row["n"]), int(row["c"])
+
+    def usage_totals(self, user: str | None = None, since: float | None = None) -> list[dict]:
+        sql = (
+            "SELECT user, model, status, COUNT(*) AS calls, SUM(prompt_tokens) AS prompt_tokens, "
+            "SUM(completion_tokens) AS completion_tokens, SUM(cached_tokens) AS cached_tokens, "
+            "SUM(cost_micro) AS cost_micro FROM usage WHERE 1=1"
+        )
+        args: list = []
+        if user:
+            sql += " AND user=?"
+            args.append(user)
+        if since:
+            sql += " AND ts>?"
+            args.append(since)
+        sql += " GROUP BY user, model, status ORDER BY user, model"
+        return [dict(r) for r in self._db.execute(sql, args).fetchall()]
