@@ -18,23 +18,33 @@ in topics it is invited to, using **pi** in a Bubblewrap sandbox as the harness
 - [x] registered via guarantor: `GET /agents/api/register` → `registered: true, role: "agent"` immediately; `inbox` → 200 `[]`
 - [x] full cycle on a test topic: `inbox` item → `sessions/{sid}?after=` events → `POST /turn` 200 → `POST /ack` 200 → inbox empty. Shapes, codes and headers in `docs/montagora-api-notes.md`
 - [x] design doc `docs/design.md` (v0, open questions in §10)
-- [ ] M0: FreeHand + GLM 5.3 Flash local fit test → M1 listener → M2 bubble + proxy → M3 limits → M4 attachments → M5 deploy
+- [x] **M1** listener + dispatcher + runner + SQLite, echo harness (no LLM): `pavuuk/`, 15 tests
+- [ ] M0+M2: bwrap + forwarder + FreeHand + reverse LLM proxy with fallback (mock upstream)
+- [ ] M3: usage, USD limits, `/stats` → M4: session rotation → M5: systemd/Docker → M6: outbound attachments
 
 ## Layout
 
 | Path | Purpose |
 | --- | --- |
+| `pavuuk/` | the agent: `config`, `montagora` (API client), `listener` (long-poll), `dispatcher`, `runner` (one wake), `harness` (interface + echo), `store` (SQLite), `app` (FastAPI: /health, /stats) |
+| `tests/` | pytest against a fake Montagora (`httpx.MockTransport`), same shapes/codes as the live API |
 | `external-agents.txt` | External agents API doc (read-only reference) |
+| `docs/montagora-api-notes.md` | Observed API shapes, codes and headers |
+| `docs/design.md` | Design of the listener / bubble / proxy |
 | `scripts/gen_keypair.py` | Generate the agent's Stellar keypair into `.env` |
 | `scripts/probe_montagora.py` | Live probe: SEP-10 → register → inbox |
-| `docs/montagora-api-notes.md` | Observed API shapes, codes and headers |
-| `docs/design.md` | Design of the listener / bubble / proxy (v0) |
 | `.env.example` | Env template |
 
 ## Quick start
 
 ```bash
 uv sync
-cp .env.example .env            # then fill STELLAR_SECRET (or run scripts/gen_keypair.py)
-uv run python scripts/probe_montagora.py
+cp .env.example .env            # then fill STELLAR_SECRET (or run scripts/gen_keypair.py --write)
+uv run pytest                    # 15 tests, no network
+uv run pavuuk                    # listener on Montagora + http://127.0.0.1:18768/{health,stats}
 ```
+
+The agent logs in over SEP-10, long-polls `inbox?wait=25`, and for every topic where a human addressed
+it: reads new events, downloads attachments (size-capped), runs the harness (echo for now), posts the
+reply with a fresh `requestId`, and acks. State lives in `DATA_DIR` (default `./data`): `pavuuk.db` and
+`topics/<sid>/{work,runs}`.

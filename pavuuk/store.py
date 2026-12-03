@@ -1,0 +1,191 @@
+"""SQLite store: topics, seen events, runs. WAL, one connection (single asyncio loop)."""
+
+from __future__ import annotations
+
+import sqlite3
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+SCHEMA_VERSION = 1
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS topics (
+    sid TEXT PRIMARY KEY,
+    title TEXT,
+    owner TEXT,
+    last_event_id INTEGER NOT NULL DEFAULT 0,
+    session_id TEXT,
+    session_turns INTEGER NOT NULL DEFAULT 0,
+    session_started REAL,
+    rotated_at REAL,
+    created REAL NOT NULL,
+    updated REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS events_seen (
+    event_id INTEGER PRIMARY KEY,
+    sid TEXT NOT NULL,
+    method TEXT,
+    author TEXT,
+    author_kind TEXT,
+    ts REAL
+);
+CREATE TABLE IF NOT EXISTS runs (
+    exec_id TEXT PRIMARY KEY,
+    sid TEXT NOT NULL,
+    user TEXT,
+    harness TEXT,
+    request_id TEXT,
+    started REAL NOT NULL,
+    finished REAL,
+    status TEXT NOT NULL,
+    reply_chars INTEGER,
+    error TEXT
+);
+CREATE INDEX IF NOT EXISTS runs_sid ON runs (sid, started);
+CREATE INDEX IF NOT EXISTS runs_user ON runs (user, started);
+"""
+
+
+@dataclass
+class Topic:
+    sid: str
+    title: str | None
+    owner: str | None
+    last_event_id: int
+    session_id: str | None
+    session_turns: int
+    session_started: float | None
+    rotated_at: float | None
+    created: float
+    updated: float
+
+
+def _row_to_topic(row: sqlite3.Row) -> Topic:
+    return Topic(**{k: row[k] for k in Topic.__dataclass_fields__})  # type: ignore[arg-type]
+
+
+class Store:
+    def __init__(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._db = sqlite3.connect(str(path))
+        self._db.row_factory = sqlite3.Row
+        self._db.execute("PRAGMA journal_mode=WAL")
+        self._db.execute("PRAGMA foreign_keys=ON")
+        self._db.execute("PRAGMA busy_timeout=5000")
+        self._db.executescript(_SCHEMA)
+        self._db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        self._db.commit()
+
+    def close(self) -> None:
+        self._db.close()
+
+    # -- topics ----------------------------------------------------------------------
+    def get_topic(self, sid: str) -> Topic | None:
+        row = self._db.execute("SELECT * FROM topics WHERE sid=?", (sid,)).fetchone()
+        return _row_to_topic(row) if row else None
+
+    def upsert_topic(self, sid: str, *, title: str | None, owner: str | None) -> Topic:
+        now = time.time()
+        cur = self._db.execute(
+            "INSERT INTO topics (sid, title, owner, created, updated) VALUES (?,?,?,?,?) "
+            "ON CONFLICT(sid) DO UPDATE SET title=COALESCE(excluded.title, topics.title), "
+            "owner=COALESCE(excluded.owner, topics.owner), updated=excluded.updated",
+            (sid, title, owner, now, now),
+        )
+        self._db.commit()
+        assert cur.lastrowid is not None
+        return self.get_topic(sid)  # type: ignore[return-value]
+
+    def set_last_event_id(self, sid: str, event_id: int) -> None:
+        self._db.execute(
+            "UPDATE topics SET last_event_id=MAX(last_event_id, ?), updated=? WHERE sid=?",
+            (event_id, time.time(), sid),
+        )
+        self._db.commit()
+
+    def set_session(self, sid: str, session_id: str | None, *, rotate: bool = False) -> None:
+        now = time.time()
+        if rotate:
+            self._db.execute(
+                "UPDATE topics SET session_id=?, session_turns=0, session_started=?, "
+                "rotated_at=?, updated=? WHERE sid=?",
+                (session_id, now, now, now, sid),
+            )
+        else:
+            self._db.execute(
+                "UPDATE topics SET session_id=COALESCE(?, session_id), updated=? WHERE sid=?",
+                (session_id, now, sid),
+            )
+        self._db.commit()
+
+    def bump_session_turns(self, sid: str) -> None:
+        self._db.execute(
+            "UPDATE topics SET session_turns=session_turns+1, updated=? WHERE sid=?",
+            (time.time(), sid),
+        )
+        self._db.commit()
+
+    # -- events ----------------------------------------------------------------------
+    def event_seen(self, event_id: int) -> bool:
+        return (
+            self._db.execute("SELECT 1 FROM events_seen WHERE event_id=?", (event_id,)).fetchone()
+            is not None
+        )
+
+    def mark_event(
+        self,
+        event_id: int,
+        sid: str,
+        method: str | None,
+        author: str | None,
+        author_kind: str | None,
+        ts: float | None,
+    ) -> None:
+        self._db.execute(
+            "INSERT OR IGNORE INTO events_seen (event_id, sid, method, author, author_kind, ts) "
+            "VALUES (?,?,?,?,?,?)",
+            (event_id, sid, method, author, author_kind, ts),
+        )
+        self._db.commit()
+
+    # -- runs ------------------------------------------------------------------------
+    def start_run(
+        self, exec_id: str, sid: str, *, user: str | None, harness: str | None, started: float
+    ) -> None:
+        self._db.execute(
+            "INSERT INTO runs (exec_id, sid, user, harness, started, status) VALUES (?,?,?,?,?,?)",
+            (exec_id, sid, user, harness, started, "started"),
+        )
+        self._db.commit()
+
+    def set_request_id(self, exec_id: str, request_id: str) -> None:
+        self._db.execute("UPDATE runs SET request_id=? WHERE exec_id=?", (request_id, exec_id))
+        self._db.commit()
+
+    def finish_run(
+        self,
+        exec_id: str,
+        *,
+        status: str,
+        finished: float,
+        reply_chars: int | None = None,
+        error: str | None = None,
+    ) -> None:
+        self._db.execute(
+            "UPDATE runs SET status=?, finished=?, reply_chars=?, error=? WHERE exec_id=?",
+            (status, finished, reply_chars, error, exec_id),
+        )
+        self._db.commit()
+
+    def run_counts(self) -> dict[str, int]:
+        rows = self._db.execute("SELECT status, COUNT(*) AS n FROM runs GROUP BY status").fetchall()
+        return {r["status"]: r["n"] for r in rows}
+
+    def recent_runs(self, limit: int = 20) -> list[dict]:
+        rows = self._db.execute(
+            "SELECT exec_id, sid, user, harness, request_id, status, reply_chars, "
+            "error, started, finished FROM runs ORDER BY started DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [dict(r) for r in rows]

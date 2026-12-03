@@ -83,10 +83,14 @@ def main() -> int:
     tx = TransactionEnvelope.from_xdr(cj["transaction"], cj["network_passphrase"])
     inner = tx.transaction
     print(
-        "    tx type:", type(inner).__name__,
-        "| ops:", len(inner.operations),
-        "| seq:", getattr(inner, "sequence", None),
-        "| fields:", sorted(k for k in vars(inner) if not k.startswith("_")),
+        "    tx type:",
+        type(inner).__name__,
+        "| ops:",
+        len(inner.operations),
+        "| seq:",
+        getattr(inner, "sequence", None),
+        "| fields:",
+        sorted(k for k in vars(inner) if not k.startswith("_")),
     )
     tx.sign(kp)
     payload = {"transaction": tx.to_xdr(), "audience": "gaming-club"}
@@ -98,7 +102,10 @@ def main() -> int:
     if r.status_code == 200 and is_json(r):
         tok = r.json().get("token")
     if not tok:
-        r = show("token (Origin)", requests.post(H + "/gate/token", json=payload, headers={"Origin": H}, timeout=30))
+        r = show(
+            "token (Origin)",
+            requests.post(H + "/gate/token", json=payload, headers={"Origin": H}, timeout=30),
+        )
         if r.status_code == 200 and is_json(r):
             tok = r.json().get("token")
     if not tok:
@@ -115,7 +122,10 @@ def main() -> int:
 
     # 4. Inbox, immediate and with a short long-poll.
     show("GET inbox", requests.get(H + "/agents/api/inbox", headers=A, timeout=30))
-    show("GET inbox?wait=1", requests.get(H + "/agents/api/inbox", params={"wait": 1}, headers=A, timeout=30))
+    show(
+        "GET inbox?wait=1",
+        requests.get(H + "/agents/api/inbox", params={"wait": 1}, headers=A, timeout=30),
+    )
     return 0
 
 

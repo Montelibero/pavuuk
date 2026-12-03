@@ -1,0 +1,173 @@
+"""One wake of one topic: events -> messages -> harness -> reply -> ack. See docs/design.md §3."""
+
+from __future__ import annotations
+
+import logging
+import re
+import time
+import uuid
+from pathlib import Path
+
+from .config import Settings
+from .harness import Attachment, Harness, HarnessInput, Message, format_task, sanitize_reply
+from .montagora import AttachmentTooLarge, MontagoraClient, MontagoraError
+from .store import Store
+
+log = logging.getLogger("pavuuk.runner")
+
+_SAFE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def safe_name(name: str) -> str:
+    cleaned = _SAFE.sub("_", name).strip("._") or "file"
+    return cleaned[:80]
+
+
+async def run_wake(
+    sid: str, *, client: MontagoraClient, store: Store, settings: Settings, harness: Harness
+) -> str:
+    """Process one inbox item. Returns the run status."""
+    t0 = time.time()
+    topic = store.get_topic(sid)
+    after = topic.last_event_id if topic else 0
+    sess = await client.session(sid, after=after)
+    info = sess.get("session") or {}
+    topic = store.upsert_topic(sid, title=info.get("title"), owner=info.get("owner"))
+
+    events = [
+        e for e in sess.get("events") or [] if isinstance(e, dict) and isinstance(e.get("id"), int)
+    ]
+    max_id = max([e["id"] for e in events], default=topic.last_event_id)
+
+    messages: list[Message] = []
+    attachments: list[Attachment] = []
+    for e in events:
+        if e.get("method") != "console/userMessage":
+            continue
+        d = e.get("data") or {}
+        if store.event_seen(e["id"]):
+            continue
+        author = str(d.get("author") or "")
+        store.mark_event(e["id"], sid, e.get("method"), author, d.get("author_kind"), e.get("ts"))
+        addressed = client.account in [str(x) for x in (d.get("to") or [])]
+        messages.append(
+            Message(
+                event_id=e["id"],
+                author=author,
+                name=str((d.get("provenance") or {}).get("name") or author[:4] + "…" + author[-4:]),
+                kind=str(d.get("author_kind") or "unknown"),
+                text=str(d.get("text") or ""),
+                ts=e.get("ts"),
+                addressed=addressed,
+            )
+        )
+        for a in d.get("attachments") or []:
+            attachments.append(
+                Attachment(
+                    event_id=e["id"],
+                    att_id=str(a.get("id")),
+                    name=str(a.get("name") or a.get("id")),
+                    size=a.get("size") if isinstance(a.get("size"), int) else None,
+                    type=a.get("type"),
+                )
+            )
+    store.set_last_event_id(sid, max_id)
+
+    addressed_msgs = [m for m in messages if m.kind == "human" and m.addressed]
+    exec_id = uuid.uuid4().hex
+    if not addressed_msgs:
+        status = "nothing" if not messages else "no_address"
+        store.start_run(exec_id, sid, user=None, harness=None, started=t0)
+        store.finish_run(exec_id, status=status, finished=time.time())
+        await client.ack(sid)
+        log.info("sid=%s -> %s (events up to %d), ack", sid[:8], status, max_id)
+        return status
+
+    user = addressed_msgs[-1].author
+    run_dir = settings.topic_dir(sid) / "runs" / exec_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    workdir = settings.topic_dir(sid) / "work"
+    inbox_dir = workdir / "inbox"
+    inbox_dir.mkdir(parents=True, exist_ok=True)
+    store.start_run(exec_id, sid, user=user, harness=harness.name, started=t0)
+    log.info(
+        "sid=%s exec=%s user=%s messages=%d attachments=%d",
+        sid[:8],
+        exec_id[:8],
+        user[:4] + "…",
+        len(messages),
+        len(attachments),
+    )
+
+    await _save_attachments(attachments, inbox_dir, client=client, settings=settings)
+
+    inp = HarnessInput(
+        sid=sid,
+        title=topic.title,
+        user=user,
+        messages=messages,
+        attachments=attachments,
+        workdir=workdir,
+        run_dir=run_dir,
+    )
+    (run_dir / "task.md").write_text(format_task(inp), encoding="utf-8")
+
+    session_id: str | None = None
+    try:
+        out = await harness.run(inp)
+        session_id = out.session_id
+        reply = sanitize_reply(out.text, settings.max_reply_chars)
+        if not reply:
+            raise MontagoraError("harness returned an empty reply")
+        status, error = "posted", None
+    except Exception as e:  # noqa: BLE001
+        log.exception("sid=%s exec=%s harness failed", sid[:8], exec_id[:8])
+        reply = "Pavuuk: не смог ответить (внутренняя ошибка). Попробуйте позже."
+        status, error = "error", f"{type(e).__name__}: {e}"[:500]
+
+    request_id = str(uuid.uuid4())
+    store.set_request_id(exec_id, request_id)
+    (run_dir / "reply.txt").write_text(reply, encoding="utf-8")
+    try:
+        resp = await client.turn(sid, request_id, reply)
+        log.info("sid=%s turn -> %s", sid[:8], resp.get("status"))
+        store.finish_run(
+            exec_id, status=status, finished=time.time(), reply_chars=len(reply), error=error
+        )
+        if status == "posted":
+            if session_id:
+                store.set_session(sid, session_id)
+            store.bump_session_turns(sid)
+    except MontagoraError as e:
+        log.error("sid=%s turn failed: %s", sid[:8], e)
+        store.finish_run(exec_id, status="turn_failed", finished=time.time(), error=str(e)[:500])
+        status = "turn_failed"
+    finally:
+        try:
+            await client.ack(sid)
+        except MontagoraError as e:
+            log.error("sid=%s ack failed: %s", sid[:8], e)
+    log.info("sid=%s exec=%s -> %s (%.1fs)", sid[:8], exec_id[:8], status, time.time() - t0)
+    return status
+
+
+async def _save_attachments(
+    attachments: list[Attachment], inbox_dir: Path, *, client: MontagoraClient, settings: Settings
+) -> None:
+    for att in attachments:
+        if att.path or att.error:
+            continue
+        try:
+            data = await client.download_attachment(
+                {"id": att.att_id, "name": att.name, "size": att.size},
+                limit=settings.max_attachment_bytes,
+            )
+        except AttachmentTooLarge as e:
+            att.error = f"too large ({e.size} > {e.limit})"
+            continue
+        except MontagoraError as e:
+            att.error = str(e)[:120]
+            continue
+        att.size = len(data)
+        att.path = inbox_dir / f"{att.event_id}-{safe_name(att.name)}"
+        att.path.write_bytes(data)
