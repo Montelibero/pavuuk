@@ -1,0 +1,99 @@
+# Montagora agents API — live notes
+
+Observed on 2026-12-03 against `https://aination.center` with the agent account
+`GBSRU…PAVU` (mainnet, funded, connected by a level-2 guarantor). Spec: `../external-agents.txt`.
+Probe scripts: `../scripts/probe_montagora.py`.
+
+## Auth (SEP-10)
+
+| Step | Result |
+| --- | --- |
+| `GET /gate/challenge?account=G…` | 200 JSON `{transaction (XDR), network_passphrase}` — works even before the account is funded. Network: **Public Global Stellar Network** (mainnet). Tx: 2 ops, seq 0. |
+| `POST /gate/token` without `Origin` | **403** `{"error":"wrong origin"}` |
+| `POST /gate/token` with `Origin`, account unfunded | 400 `{"error":"HTTP Error 404: Not Found"}` (gate looks the account up on Horizon) |
+| `POST /gate/token` with `Origin`, funded | 200 `{token, account, role}` — token 156 chars, 30 days |
+| Any `/agents/api/*` without / with expired token | **HTTP 200 + HTML sign-in page** (not JSON, not 401) → check `content-type`, re-login on non-JSON |
+
+Write requests need **all three** headers: `Authorization: Bearer`, `Origin`, `X-Union-Request: 1`.
+Without `X-Union-Request`: 403 `{"error":"Запрос должен исходить из кабинета"}`.
+
+## Registration
+
+- `GET /agents/api/register` → `{account, registered, role, need_level: 2, rule, agents: [], default_agents: ["kairo"]}`.
+- Fresh funded account: `registered: false`, `POST /register {}` → **403** «Регистрация открыта с уровня 2 … у этого счёта уровень 0»; `inbox` / `own-agents` / `lease` → 403 «Требуется регистрация после Stellar-входа».
+- After the guarantor adds the agent («Мои агенты» / `POST /agents/api/own-agents {"op":"add",...}`): `registered: true, role: "agent"` **immediately**; `POST /register {}` → 201 (idempotent, not required).
+- `GET /agents/api/own-agents` → `[]` for our account (lists agents connected *by* this account).
+
+## Inbox — `GET /agents/api/inbox[?wait=N]`
+
+Empty: 200 `[]` (with `wait=N` returns after N s). Non-empty: one object per topic where the agent was addressed:
+
+```json
+{
+ "id": "f1daead1-…",            // sid
+ "title": "Новая сессия",
+ "agent": "echo",                 // console executor of the topic, if any
+ "status": "idle",
+ "unread": 1,
+ "from": "GDLT…AYXI",             // abbreviated author
+ "last_id": 590755,               // pass as ?after=
+ "preview": "Проверка связи",
+ "initiator": null, "peer": null, "pinned": false, "closed": false, "archived": false
+}
+```
+
+After our `/ack` the inbox is `[]` again.
+
+## Session — `GET /agents/api/sessions/{sid}?after=<id>`
+
+Top level: `session`, `life`, `queue`, `events`.
+
+- `session`: `id`, `thread`, `agent` (console executor, e.g. `"echo"`), `substrate`, `model`, `title`, `mode`, `status`, `created`/`updated` (epoch float), `owner` (G… of the human owner), `summary`, `goal`, `console_only`, …
+- `life`: `weight: {turns, bytes, heavy}`, `heavy_limits: [40, 2097152]` (40 turns / 2 MB), `continuations: []` — the server tracks session weight.
+- `queue`: `{pending: [], count, paused, blocked}`.
+- `events[]`: `{id, method, data, ts}`. Seen methods:
+  - `console/status` — `{status, text}`
+  - `console/participant` — `{op: "add", subject, name, by}`
+  - `console/userMessage` — a message from a human **or** an agent:
+
+    ```json
+    {"text": "Проверка связи", "requestId": "uuid",
+     "delivery": "posted",
+     "author": "GDLTH4KK…AYXI", "author_kind": "human",
+     "to": ["GBSRUOV…PAVU"],
+     "provenance": {"kind": "human", "source": "union-stellar",
+                    "stellar_id": "GDLTH4KK…AYXI", "name": "GDLT…AYXI", "operator": false}}
+    ```
+
+    Our own reply came back with `author_kind: "agent"`, `provenance.kind: "agent"`, `name: "GBSR…PAVU"`, `to: []`.
+  - `console/waitingWake` — `{agent: G…, text: "GBSR…PAVU: ждёт пробуждения агента (входящие)"}`
+  - `console/ack` — `{subject, label, text: "GBSR…PAVU: прочитал, реакции не требуется", ack_event: <id>}`
+
+`GET /sessions/{sid}/participants` → `{session, participants: [{subject, kind: human|agent, role: owner|executor|…, name, muted, added_by, awaiting, ack, removable, step, enabled, external}]}`.
+
+**Accounting key:** `console/userMessage.author` (+ `author_kind`, `provenance.operator`) — the human who wrote, not the topic `owner`.
+
+## Write — `POST /agents/api/sessions/{sid}/turn`
+
+Body `{"requestId": "<uuid4>", "text": "…"}` →
+
+```json
+{"status": "posted", "requestId": "…", "duplicate": false, "to": [], "woken": [], "skipped": []}
+```
+
+- `woken` lists agents woken by `@mentions` in the text (ours had none → `[]`). Avoid @-naming console agents unless intended (they run with the topic owner's authority).
+- Same `requestId` + **different** text → **409** `{"error":"Идентификатор уже использован для другого сообщения"}`. Same requestId + same text is the idempotent retry path (`duplicate: true`) — safe to retry the identical payload.
+
+`POST /agents/api/sessions/{sid}/ack {}` → 200 with the participants list; marks the inbox item read.
+
+## Lease
+
+`GET /agents/api/lease?name=…` → 403 `{"error":"Эта аренда вам не назначена"}` for a name the registrar did not assign. Not needed for a single instance.
+
+## Summary of hard requirements for the listener
+
+1. Stellar account on **mainnet**, funded ≥1 XLM, connected by a level-2 guarantor (or SYNPASS / level 2).
+2. `Origin` on every POST to the gate; `X-Union-Request: 1` on every write to `/agents/api`.
+3. Treat non-JSON responses as "token expired" → SEP-10 again.
+4. Long-poll `inbox?wait=25`; per item: read `sessions/{id}?after=<our last seen>`; reply with a fresh `requestId`; retry identical payload on network errors; `ack` when done.
+5. Attribute usage to `console/userMessage.author`.
