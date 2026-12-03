@@ -134,9 +134,13 @@ def build_argv(
         f"for i in $(seq 1 40); do [ -e {SANDBOX_SESSION}/forwarder.ready ] && break; "
         f"sleep 0.1; done\n"
     )
-    # ulimit -f is in 512-byte blocks (POSIX sh); the rest are seconds / counts.
+    # ulimit -f is in 512-byte blocks (POSIX sh); one call per limit so a shell that lacks
+    # an option (dash has no -u) does not drop the others.
     limits = (
-        f"ulimit -t {cpu_time_sec} -f {max_file_mb * 2048} -u {max_procs} -n 4096 2>/dev/null\n"
+        f"ulimit -t {cpu_time_sec} 2>/dev/null\n"
+        f"ulimit -f {max_file_mb * 2048} 2>/dev/null\n"
+        f"ulimit -u {max_procs} 2>/dev/null\n"
+        "ulimit -n 4096 2>/dev/null\n"
     )
     inner = fwd + wait + limits + f"exec {launcher_in} {' '.join(fh_args)}"
     argv = [
@@ -211,7 +215,7 @@ def build_argv(
         "LOGNAME",
         "runner",
         "PATH",
-        "/usr/bin:/bin",
+        "/usr/local/bin:/usr/bin:/bin",
         "LANG",
         "C.UTF-8",
         "TMPDIR",

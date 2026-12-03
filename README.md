@@ -21,7 +21,8 @@ in topics it is invited to, using **pi** in a Bubblewrap sandbox as the harness
 - [x] **M1** listener + dispatcher + runner + SQLite, echo harness (no LLM): `pavuuk/`, 18 tests; **live cycle verified** on the test topic (message → echo reply → ack)
 - [x] **M0+M2** FreeHand in bwrap + forwarder + reverse LLM proxy (fallback chain, SSE, usage, USD limits, exec budget); smoke test proves isolation from inside (`scripts/smoke_bubble.py`); 61 tests
 - [x] **M4b** internet egress (internal ranges denied after DNS, per-run byte quota), sandbox resource limits, topic disk quota
-- [ ] M3: limit pre-check before a run + «лимит до…» reply → M4: session rotation → M5: systemd/Docker → M6: outbound attachments (protocol known, client ready)
+- [x] **M5** Docker image + CI (tests → ghcr.io), compose with the minimal security options, runbook
+- [ ] M3: limit pre-check before a run + «лимит до…» reply → M4: session rotation → M6: outbound attachments → M7 user notes → M8 summary
 
 ## Layout
 
@@ -34,18 +35,39 @@ in topics it is invited to, using **pi** in a Bubblewrap sandbox as the harness
 | `docs/design.md` | Design of the listener / bubble / proxy |
 | `scripts/gen_keypair.py` | Generate the agent's Stellar keypair into `.env` |
 | `scripts/probe_montagora.py` | Live probe: SEP-10 → register → inbox |
+| `scripts/mock_upstream.py`, `scripts/smoke_bubble.py` | OpenAI-compatible mock router; end-to-end bubble smoke + isolation proof |
+| `Dockerfile`, `docker-compose.yml`, `.github/workflows/ci.yml` | Image → `ghcr.io/montelibero/pavuuk`, tests + build in CI |
+| `docs/runbook.md` | Production: prerequisites, deploy, .env, operations, troubleshooting |
 | `.env.example` | Env template |
 
-## Quick start
+## Quick start (dev)
 
 ```bash
 uv sync
-cp .env.example .env            # then fill STELLAR_SECRET (or run scripts/gen_keypair.py --write)
-uv run pytest                    # 15 tests, no network
+cp .env.example .env            # then fill STELLAR_SECRET and LLM_* (or run scripts/gen_keypair.py --write)
+uv run pytest                    # 61 tests, no network
 uv run pavuuk                    # listener on Montagora + http://127.0.0.1:18768/{health,stats}
+uv run python scripts/smoke_bubble.py   # FreeHand in bwrap -> proxy -> egress -> mock: isolation proof
 ```
 
+## Production (Docker)
+
+CI builds `ghcr.io/montelibero/pavuuk:latest` on every push to `main` (tests first). See `docs/runbook.md`:
+
+```bash
+curl -O https://raw.githubusercontent.com/Montelibero/pavuuk/main/docker-compose.yml
+curl -o .env https://raw.githubusercontent.com/Montelibero/pavuuk/main/.env.example   # fill, chmod 600
+docker compose pull && docker compose up -d
+curl -s 127.0.0.1:18768/health
+```
+
+The container runs as uid 1000 with `seccomp/apparmor/systempaths=unconfined` only (no `--privileged`): that
+is the minimal set that lets bubblewrap build the sandbox inside Docker. `/health` and `/stats` are published
+on the host's localhost; state lives in `./data`.
+
 The agent logs in over SEP-10, long-polls `inbox?wait=25`, and for every topic where a human addressed
-it: reads new events, downloads attachments (size-capped), runs the harness (echo for now), posts the
-reply with a fresh `requestId`, and acks. State lives in `DATA_DIR` (default `./data`): `pavuuk.db` and
-`topics/<sid>/{work,runs}`.
+it: reads new events, downloads attachments (size-capped), runs the harness (FreeHand in a sandbox with the
+last 10 messages + everything addressed to it, full history on disk for grep), posts the reply with a fresh
+`requestId`, and acks. The LLM key never enters the sandbox: the sandbox talks to a reverse proxy that holds it,
+with per-user USD limits and a per-run budget; internet egress goes through a second proxy that denies all
+internal ranges.
