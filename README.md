@@ -19,8 +19,9 @@ in topics it is invited to, using **pi** in a Bubblewrap sandbox as the harness
 - [x] full cycle on a test topic: `inbox` item → `sessions/{sid}?after=` events → `POST /turn` 200 → `POST /ack` 200 → inbox empty. Shapes, codes and headers in `docs/montagora-api-notes.md`
 - [x] design doc `docs/design.md` (v0, open questions in §10)
 - [x] **M1** listener + dispatcher + runner + SQLite, echo harness (no LLM): `pavuuk/`, 18 tests; **live cycle verified** on the test topic (message → echo reply → ack)
-- [ ] M0+M2: bwrap + forwarder + FreeHand + reverse LLM proxy with fallback (mock upstream)
-- [ ] M3: usage, USD limits, `/stats` → M4: session rotation → M5: systemd/Docker → M6: outbound attachments (protocol known, client ready)
+- [x] **M0+M2** FreeHand in bwrap + forwarder + reverse LLM proxy (fallback chain, SSE, usage, USD limits, exec budget); smoke test proves isolation from inside (`scripts/smoke_bubble.py`); 61 tests
+- [x] **M4b** internet egress (internal ranges denied after DNS, per-run byte quota), sandbox resource limits, topic disk quota
+- [ ] M3: limit pre-check before a run + «лимит до…» reply → M4: session rotation → M5: systemd/Docker → M6: outbound attachments (protocol known, client ready)
 
 ## Layout
 
