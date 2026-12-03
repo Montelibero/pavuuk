@@ -14,14 +14,16 @@ from typing import Any
 import httpx
 import uvicorn
 from fastapi import FastAPI
+from fastapi.responses import HTMLResponse
 
 from . import __version__
+from .admin import build_stats, render_html
 from .config import Settings
 from .dispatcher import Dispatcher
 from .egress import EgressProxy
 from .freehand import FreehandHarness
 from .harness import EchoHarness, Harness
-from .listener import listen_forever
+from .listener import ListenerState, listen_forever
 from .montagora import MontagoraClient
 from .proxy import TokenMinter, create_proxy_app, make_upstream_client
 from .runner import run_wake
@@ -109,11 +111,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 )
 
             dispatcher = Dispatcher(run_once, max_concurrent=settings.max_concurrent_runs)
+            state = ListenerState()
             listener = asyncio.create_task(
-                listen_forever(client, dispatcher, settings), name="listener"
+                listen_forever(client, dispatcher, settings, state), name="listener"
             )
             app.state.client, app.state.store, app.state.dispatcher = client, store, dispatcher
             app.state.egress = egress
+            app.state.listener = state
+            app.state.started_at = time.time()
             log.info(
                 "pavuuk %s up: account=%s host=%s harness=%s data=%s",
                 __version__,
@@ -151,23 +156,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "egress": settings.egress_uds is not None,
         }
 
-    @app.get("/stats")
-    async def stats(user: str | None = None, hours: float | None = None) -> dict[str, Any]:
+    def _stats(user: str | None, hours: float | None) -> dict[str, Any]:
         d: Dispatcher = app.state.dispatcher
         eg: EgressProxy | None = getattr(app.state, "egress", None)
-        since = time.time() - hours * 3600 if hours else None
-        totals = store.usage_totals(user=user, since=since)
-        for t in totals:
-            t["cost_usd"] = round(t.pop("cost_micro") / 1e6, 6)
-        return {
-            "account": app.state.client.account,
-            "logged_in": app.state.client.logged_in,
-            "active_wakes": d.active,
-            "runs": store.run_counts(),
-            "recent_runs": store.recent_runs(),
-            "usage": totals,
-            "egress": eg.counters.as_dict() if eg else None,
-        }
+        li: ListenerState = app.state.listener
+        return build_stats(
+            store,
+            settings,
+            account=app.state.client.account,
+            logged_in=app.state.client.logged_in,
+            harness=settings.harness,
+            active_wakes=d.active,
+            listener=li.as_dict(),
+            egress=eg.counters.as_dict() if eg else None,
+            started_at=app.state.started_at,
+            user=user,
+            hours=hours,
+        )
+
+    @app.get("/", response_class=HTMLResponse)
+    async def admin() -> str:
+        return render_html(_stats(None, None))
+
+    @app.get("/stats")
+    async def stats(user: str | None = None, hours: float | None = None) -> dict[str, Any]:
+        return _stats(user, hours)
 
     return app
 

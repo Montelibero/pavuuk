@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS topics (
@@ -30,7 +30,8 @@ CREATE TABLE IF NOT EXISTS events_seen (
     method TEXT,
     author TEXT,
     author_kind TEXT,
-    ts REAL
+    ts REAL,
+    name TEXT
 );
 CREATE TABLE IF NOT EXISTS runs (
     exec_id TEXT PRIMARY KEY,
@@ -78,6 +79,7 @@ _MIGRATIONS: list[tuple[int, int, list[str]]] = [
         ],
     ),
     (2, 3, []),  # usage table is created by the schema above (IF NOT EXISTS)
+    (3, 4, ["ALTER TABLE events_seen ADD COLUMN name TEXT"]),  # display name of the author
 ]
 
 
@@ -194,13 +196,66 @@ class Store:
         author: str | None,
         author_kind: str | None,
         ts: float | None,
+        name: str | None = None,
     ) -> None:
         self._db.execute(
-            "INSERT OR IGNORE INTO events_seen (event_id, sid, method, author, author_kind, ts) "
-            "VALUES (?,?,?,?,?,?)",
-            (event_id, sid, method, author, author_kind, ts),
+            "INSERT OR IGNORE INTO events_seen "
+            "(event_id, sid, method, author, author_kind, ts, name) VALUES (?,?,?,?,?,?,?)",
+            (event_id, sid, method, author, author_kind, ts, name),
         )
         self._db.commit()
+
+    # -- admin: summaries ------------------------------------------------------------
+    def topics_summary(self) -> list[dict]:
+        rows = self._db.execute(
+            "SELECT t.sid, t.title, t.owner, t.last_event_id, t.message_count, t.session_turns, "
+            "t.session_id, t.created, t.updated, "
+            "(SELECT COUNT(*) FROM runs r WHERE r.sid=t.sid) AS runs, "
+            "(SELECT status FROM runs r WHERE r.sid=t.sid ORDER BY r.started DESC LIMIT 1) "
+            "AS last_status FROM topics t ORDER BY t.updated DESC"
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def runs_per_day(self, days: int = 14) -> list[dict]:
+        since = time.time() - days * 86400
+        rows = self._db.execute(
+            "SELECT date(started, 'unixepoch') AS day, status, COUNT(*) AS n, "
+            "AVG(finished - started) AS avg_s FROM runs WHERE started > ? "
+            "GROUP BY day, status ORDER BY day",
+            (since,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def users_summary(self) -> list[dict]:
+        rows = self._db.execute(
+            "SELECT author, MAX(name) AS name, COUNT(*) AS messages, MIN(ts) AS first_seen, "
+            "MAX(ts) AS last_seen FROM events_seen "
+            "WHERE author_kind='human' AND author != '' GROUP BY author ORDER BY last_seen DESC"
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def usage_per_day(self, days: int = 14) -> list[dict]:
+        since = time.time() - days * 86400
+        rows = self._db.execute(
+            "SELECT date(ts, 'unixepoch') AS day, user, model, COUNT(*) AS calls, "
+            "SUM(prompt_tokens) AS prompt_tokens, SUM(completion_tokens) AS completion_tokens, "
+            "SUM(cost_micro) AS cost_micro FROM usage WHERE ts > ? "
+            "GROUP BY day, user, model ORDER BY day",
+            (since,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def usage_windows(self, user: str) -> dict[str, dict]:
+        """Spend of one user inside each limit window (USD) with the window's cap."""
+        now = time.time()
+        out: dict[str, dict] = {}
+        for name, window in (("hour", 3600.0), ("day", 86400.0), ("week", 604800.0)):
+            used, oldest = self.user_cost_since(user, now - window)
+            out[name] = {
+                "used_usd": round(used / 1e6, 6),
+                "reset_at": (oldest + window) if oldest else None,
+            }
+        return out
 
     # -- runs ------------------------------------------------------------------------
     def start_run(

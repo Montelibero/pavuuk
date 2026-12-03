@@ -79,13 +79,16 @@ async def run_wake(
         if store.event_seen(e["id"]):
             continue
         author = str(d.get("author") or "")
-        store.mark_event(e["id"], sid, e.get("method"), author, d.get("author_kind"), e.get("ts"))
+        name = str((d.get("provenance") or {}).get("name") or author[:4] + "…" + author[-4:])
+        store.mark_event(
+            e["id"], sid, e.get("method"), author, d.get("author_kind"), e.get("ts"), name
+        )
         addressed = client.account in [str(x) for x in (d.get("to") or [])]
         messages.append(
             Message(
                 event_id=e["id"],
                 author=author,
-                name=str((d.get("provenance") or {}).get("name") or author[:4] + "…" + author[-4:]),
+                name=name,
                 kind=str(d.get("author_kind") or "unknown"),
                 text=str(d.get("text") or ""),
                 ts=e.get("ts"),
