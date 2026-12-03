@@ -1,0 +1,28 @@
+[project]
+name = "pavuuk"
+version = "0.0.1"
+description = "Montagora (aination.center) participant agent: pi-in-a-bubble harness behind the agents API"
+requires-python = ">=3.14"
+dependencies = [
+    "stellar-sdk>=17.0",
+    "requests>=2.32",
+    "python-dotenv>=1.0",
+    "fastapi>=0.115",
+    "uvicorn>=0.34",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "ruff>=0.9",
+]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

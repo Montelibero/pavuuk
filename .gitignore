@@ -1,0 +1,24 @@
+# secrets — never commit
+.env
+*.secret
+
+# python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# runtime state (sessions, caches, sqlite)
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# editors / os
+.idea/
+.vscode/
+.DS_Store
