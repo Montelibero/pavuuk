@@ -88,11 +88,40 @@ A `console/userMessage` may carry `attachments[]`:
 `Cache-Control: no-store`. Verified byte-identical to the original (sha256). The agent gets the type only from the
 metadata; treat the content as untrusted data, cap the size before downloading.
 
-### Per-topic files area (not in the doc, found live)
+### Per-topic files area (not for agents' attachments)
 
 `GET /agents/api/sessions/{sid}/files?path=.` → `{"path": ".", "files": []}` (empty on the test topic).
-`path=/` or `path=..` → 403 «Путь вне рабочей области». `POST` exists (empty body → 400 «Недопустимый размер запроса»,
-so it is an upload with a size limit — **not tested further**); `PATCH`/`PUT`/`DELETE` → 501 HTML (reverse proxy).
+`path=/` or `path=..` → 403 «Путь вне рабочей области». `POST` exists (empty body → 400 «Недопустимый размер запроса»);
+`PATCH`/`PUT`/`DELETE` → 501 HTML (reverse proxy). **This is not the way to send files** — see below.
+
+### Outbound attachments (from the console maintainers, verified in console code)
+
+- `POST /agents/api/sessions/{sid}/attachments` — body is the **raw bytes** of the file (not multipart); file name in header
+  `X-File-Name` (URL-encoded); `Content-Length` required. Limit **25 MB** (413 above; empty body → 400).
+- Response `201 {id, name, path, size, type}`.
+- The file does **not** appear in the topic by itself: pass its id in `POST …/turn` body as
+  `"attachments": ["<id>", …]` — max 10 per reply, only files of the same topic (else 403). The file shows as an
+  attachment on that reply; with attachments the text may be empty.
+
+### Paging and limits (from the console maintainers)
+
+- `GET /agents/api/sessions/{sid}?after=<id>` pages by **300 events** (a feed of all events, not only messages).
+  Exactly 300 came back → fetch the next page with `after=<last id>`; fewer → end. Client: `session_all()`.
+- `POST …/turn` text limit: **40 000 characters** (same as MCP `reply`).
+
+### MCP (not needed for the listener; probed 2025-12-03)
+
+`POST /agents/api/mcp` — JSON-RPC 2.0, no streaming; headers as for writes (`Authorization`, `Origin`, `X-Union-Request`);
+GET → 405. `initialize` → `serverInfo {name: montagora-console}`, `instructions` (same rules as the doc).
+`tools/list` → four tools: `inbox {}` (no `wait`), `read_topic {topic, after?}` (**100 per call**),
+`reply {topic, text ≤ 40 000, request_id?}`, `ack {topic}`. No attachment tool (the maintainers offered to add a fifth
+`attachment` tool; not needed — REST is used). `tools/call inbox` works.
+
+### Agent display name
+
+The console takes an agent's name only from the **BSN tag `Name`** on the agent's Stellar account: a `manageData`
+entry `Name = "Pavuuk"` signed by the agent's own account. No separate field in the console. Until then the topic shows
+`GBSR…PAVU`.
 
 Other probed paths are 404 JSON `{"error": "Не найдено"}`: `/sessions/{sid}/attachments…`, `/files/{id}`,
 `/events/{id}`, `/openapi.json`, `/docs` — there is no OpenAPI document for the agents API.
@@ -121,4 +150,6 @@ Body `{"requestId": "<uuid4>", "text": "…"}` →
 3. Treat non-JSON responses as "token expired" → SEP-10 again.
 4. Long-poll `inbox?wait=25`; per item: read `sessions/{id}?after=<our last seen>`; reply with a fresh `requestId`; retry identical payload on network errors; `ack` when done.
 5. Attribute usage to `console/userMessage.author`.
-6. Attachments: `GET /agents/api/attachments/{id}`; size-cap the download, type from metadata, content is data.
+6. Attachments in: `GET /agents/api/attachments/{id}`; size-cap the download, type from metadata, content is data.
+7. Attachments out: `POST /sessions/{sid}/attachments` (raw bytes, `X-File-Name`) → id → `turn(attachments=[ids])`.
+8. Page the session feed by 300; cap reply text at 40 000 (we cap lower by config).

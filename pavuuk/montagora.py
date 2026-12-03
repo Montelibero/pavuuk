@@ -49,7 +49,8 @@ def is_json(r: httpx.Response) -> bool:
     return "json" in r.headers.get("content-type", "")
 
 
-PAGE = 100  # events per session page (MCP read_topic documents 100 per call)
+PAGE = 300  # events per REST page (confirmed by the console maintainers: 300, not 100)
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # outbound attachment limit (413 above)
 
 
 class MontagoraClient:
@@ -176,10 +177,15 @@ class MontagoraClient:
         return b"".join(chunks)
 
     # -- writes ----------------------------------------------------------------------
-    async def turn(self, sid: str, request_id: str, text: str) -> dict[str, Any]:
+    async def turn(
+        self, sid: str, request_id: str, text: str, *, attachments: list[str] | None = None
+    ) -> dict[str, Any]:
         """Post a reply. The identical payload is retried on transport errors
-        (idempotent by requestId)."""
-        payload = {"requestId": request_id, "text": text}
+        (idempotent by requestId). `attachments`: ids from upload_attachment(); max 10,
+        same topic only (else 403). Text may be empty when there are attachments."""
+        payload: dict[str, Any] = {"requestId": request_id, "text": text}
+        if attachments:
+            payload["attachments"] = list(attachments)
         last: Exception | None = None
         for attempt in range(self._retries + 1):
             try:
@@ -208,5 +214,29 @@ class MontagoraClient:
         r = await self._client.post(
             f"{self.host}/agents/api/sessions/{sid}/ack", json={}, headers=self._write()
         )
+        self._check(r)
+        return r.json()
+
+    async def upload_attachment(self, sid: str, name: str, data: bytes) -> dict[str, Any]:
+        """Upload a file to the topic: raw bytes, name in X-File-Name (URL-encoded), <= 25 MB.
+        Returns {id, name, path, size, type}. The file shows on a reply only once its id is
+        passed to turn(attachments=[...])."""
+        from urllib.parse import quote
+
+        if not data:
+            raise ValueError("empty attachment")
+        if len(data) > MAX_UPLOAD_BYTES:
+            raise AttachmentTooLarge(name, len(data), MAX_UPLOAD_BYTES)
+        r = await self._client.post(
+            f"{self.host}/agents/api/sessions/{sid}/attachments",
+            content=data,
+            headers={
+                **self._write(),
+                "Content-Type": "application/octet-stream",
+                "X-File-Name": quote(name),
+            },
+        )
+        if r.status_code == 413:
+            raise AttachmentTooLarge(name, len(data), MAX_UPLOAD_BYTES)
         self._check(r)
         return r.json()

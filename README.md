@@ -18,9 +18,9 @@ in topics it is invited to, using **pi** in a Bubblewrap sandbox as the harness
 - [x] registered via guarantor: `GET /agents/api/register` → `registered: true, role: "agent"` immediately; `inbox` → 200 `[]`
 - [x] full cycle on a test topic: `inbox` item → `sessions/{sid}?after=` events → `POST /turn` 200 → `POST /ack` 200 → inbox empty. Shapes, codes and headers in `docs/montagora-api-notes.md`
 - [x] design doc `docs/design.md` (v0, open questions in §10)
-- [x] **M1** listener + dispatcher + runner + SQLite, echo harness (no LLM): `pavuuk/`, 15 tests
+- [x] **M1** listener + dispatcher + runner + SQLite, echo harness (no LLM): `pavuuk/`, 18 tests; **live cycle verified** on the test topic (message → echo reply → ack)
 - [ ] M0+M2: bwrap + forwarder + FreeHand + reverse LLM proxy with fallback (mock upstream)
-- [ ] M3: usage, USD limits, `/stats` → M4: session rotation → M5: systemd/Docker → M6: outbound attachments
+- [ ] M3: usage, USD limits, `/stats` → M4: session rotation → M5: systemd/Docker → M6: outbound attachments (protocol known, client ready)
 
 ## Layout
 

@@ -84,10 +84,28 @@ async def test_download_attachment_streams_bytes(client, fake):
 
 @run_async
 async def test_session_all_follows_pages_of_100(client, fake):
-    for i in range(1, 251):
+    for i in range(1, 651):
         fake.add_message("s-long", text=f"m{i}", author="GHUMAN", to=[client.account], eid=i)
     data = await client.session_all("s-long", after=0)
     ids = [e["id"] for e in data["events"]]
-    assert len(ids) == 250 and ids[0] == 1 and ids[-1] == 250
-    data = await client.session_all("s-long", after=240)
-    assert [e["id"] for e in data["events"]] == list(range(241, 251))
+    assert len(ids) == 650 and ids[0] == 1 and ids[-1] == 650
+    data = await client.session_all("s-long", after=640)
+    assert [e["id"] for e in data["events"]] == list(range(641, 651))
+
+
+@run_async
+async def test_upload_and_turn_with_attachments(client, fake):
+    await client.login()
+    meta = await client.upload_attachment("sid1", "змейка.py", b"print('snake')")
+    assert (
+        meta["name"] == "змейка.py"
+        and meta["size"] == 14
+        and fake.uploads[meta["id"]] == b"print('snake')"
+    )
+    resp = await client.turn("sid1", "rid-2", "", attachments=[meta["id"]])
+    assert resp["status"] == "posted" and fake.turns[-1][1]["attachments"] == [meta["id"]]
+    try:
+        await client.upload_attachment("sid1", "empty.bin", b"")
+        raise AssertionError("expected ValueError")
+    except ValueError:
+        pass

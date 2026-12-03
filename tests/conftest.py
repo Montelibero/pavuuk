@@ -26,6 +26,7 @@ class FakeMontagora:
         self.turns: list[tuple[str, dict[str, Any]]] = []  # (sid, payload)
         self.acks: list[str] = []
         self.attachments: dict[str, bytes] = {}
+        self.uploads: dict[str, bytes] = {}
         self.turn_failures: list[
             Exception | int
         ] = []  # exceptions to raise / status to return, in order
@@ -111,8 +112,8 @@ class FakeMontagora:
             sid = m.group(1)
             after = int(request.url.params.get("after", "0"))
             events = [e for e in self.sessions.get(sid, []) if e["id"] > after][
-                :100
-            ]  # pages of 100
+                :300
+            ]  # pages of 300
             return httpx.Response(
                 200,
                 json={
@@ -150,6 +151,28 @@ class FakeMontagora:
         if m:
             self.acks.append(m.group(1))
             return httpx.Response(200, json={"session": m.group(1), "participants": []})
+        m = re.fullmatch(r"/agents/api/sessions/([^/]+)/attachments", path)
+        if m and request.method == "POST":
+            if request.headers.get("x-union-request") != "1":
+                return httpx.Response(403, json={"error": "Запрос должен исходить из кабинета"})
+            if not request.content:
+                return httpx.Response(400, json={"error": "Недопустимый размер запроса"})
+            if len(request.content) > 25 * 1024 * 1024:
+                return httpx.Response(413, json={"error": "too large"})
+            from urllib.parse import unquote
+
+            aid = f"up{len(self.uploads)}"
+            self.uploads[aid] = request.content
+            return httpx.Response(
+                201,
+                json={
+                    "id": aid,
+                    "name": unquote(request.headers.get("x-file-name", "")),
+                    "path": "/opt/x/" + aid,
+                    "size": len(request.content),
+                    "type": "application/octet-stream",
+                },
+            )
         m = re.fullmatch(r"/agents/api/attachments/([^/]+)", path)
         if m:
             data = self.attachments.get(m.group(1))
