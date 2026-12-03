@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS topics (
@@ -15,6 +15,8 @@ CREATE TABLE IF NOT EXISTS topics (
     title TEXT,
     owner TEXT,
     last_event_id INTEGER NOT NULL DEFAULT 0,
+    history_last_id INTEGER NOT NULL DEFAULT 0,
+    message_count INTEGER NOT NULL DEFAULT 0,
     session_id TEXT,
     session_turns INTEGER NOT NULL DEFAULT 0,
     session_started REAL,
@@ -46,6 +48,18 @@ CREATE INDEX IF NOT EXISTS runs_sid ON runs (sid, started);
 CREATE INDEX IF NOT EXISTS runs_user ON runs (user, started);
 """
 
+# (from_version, to_version, statements) applied in order on an existing database file.
+_MIGRATIONS: list[tuple[int, int, list[str]]] = [
+    (
+        1,
+        2,
+        [
+            "ALTER TABLE topics ADD COLUMN history_last_id INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE topics ADD COLUMN message_count INTEGER NOT NULL DEFAULT 0",
+        ],
+    )
+]
+
 
 @dataclass
 class Topic:
@@ -53,6 +67,8 @@ class Topic:
     title: str | None
     owner: str | None
     last_event_id: int
+    history_last_id: int
+    message_count: int
     session_id: str | None
     session_turns: int
     session_started: float | None
@@ -74,7 +90,17 @@ class Store:
         self._db.execute("PRAGMA foreign_keys=ON")
         self._db.execute("PRAGMA busy_timeout=5000")
         self._db.executescript(_SCHEMA)
-        self._db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        version = self._db.execute("PRAGMA user_version").fetchone()[0]
+        if version == 0:
+            # Fresh file: the schema above is already the current one.
+            self._db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        else:
+            for from_v, to_v, statements in _MIGRATIONS:
+                if version == from_v:
+                    for stmt in statements:
+                        self._db.execute(stmt)
+                    self._db.execute(f"PRAGMA user_version={to_v}")
+                    version = to_v
         self._db.commit()
 
     def close(self) -> None:
@@ -87,20 +113,27 @@ class Store:
 
     def upsert_topic(self, sid: str, *, title: str | None, owner: str | None) -> Topic:
         now = time.time()
-        cur = self._db.execute(
+        self._db.execute(
             "INSERT INTO topics (sid, title, owner, created, updated) VALUES (?,?,?,?,?) "
             "ON CONFLICT(sid) DO UPDATE SET title=COALESCE(excluded.title, topics.title), "
             "owner=COALESCE(excluded.owner, topics.owner), updated=excluded.updated",
             (sid, title, owner, now, now),
         )
         self._db.commit()
-        assert cur.lastrowid is not None
         return self.get_topic(sid)  # type: ignore[return-value]
 
     def set_last_event_id(self, sid: str, event_id: int) -> None:
         self._db.execute(
             "UPDATE topics SET last_event_id=MAX(last_event_id, ?), updated=? WHERE sid=?",
             (event_id, time.time(), sid),
+        )
+        self._db.commit()
+
+    def set_history(self, sid: str, history_last_id: int, message_count: int) -> None:
+        self._db.execute(
+            "UPDATE topics SET history_last_id=MAX(history_last_id, ?), message_count=? "
+            "WHERE sid=?",
+            (history_last_id, message_count, sid),
         )
         self._db.commit()
 

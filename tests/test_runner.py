@@ -100,7 +100,7 @@ async def test_wake_human_message_not_addressed_to_us_is_context_only(
     human(fake, client.account, "Pavuuk, привет", eid=2)
     await run_wake(SID, client=client, store=store, settings=settings, harness=EchoHarness())
     text = fake.turns[-1][1]["text"]
-    assert "реплик от людей — 2" in text and "обращений ко мне — 1" in text
+    assert "в контексте — 2" in text and "обращений ко мне — 1" in text
 
 
 @run_async
@@ -165,10 +165,97 @@ def test_sanitize_reply_breaks_mentions_and_truncates():
 @run_async
 async def test_wake_reads_beyond_one_page(client, fake, store, settings):
     for i in range(1, 650):
-        fake.add_message(SID, text=f"m{i}", author="GHUMAN", to=[client.account], eid=i)
+        fake.add_message(
+            SID, text=f"m{i}", author="GHUMAN", to=[client.account] if i == 649 else [], eid=i
+        )
     status = await run_wake(
         SID, client=client, store=store, settings=settings, harness=EchoHarness()
     )
     assert status == "posted"
-    assert "реплик от людей — 649" in fake.turns[-1][1]["text"]
+    assert (
+        "в контексте — 10" in fake.turns[-1][1]["text"]
+        and "в теме всего реплик — 649" in fake.turns[-1][1]["text"]
+    )
     assert store.get_topic(SID).last_event_id == 649
+
+
+@run_async
+async def test_first_wake_of_long_topic_gives_tail_plus_addressed_and_writes_history(
+    client, fake, store, settings
+):
+    # 650 messages; the one addressed to us is old (#5), far outside the tail of 10.
+    for i in range(1, 651):
+        fake.add_message(
+            SID, text=f"m{i}", author="GHUMAN", to=[client.account] if i == 5 else [], eid=i
+        )
+    status = await run_wake(
+        SID, client=client, store=store, settings=settings, harness=EchoHarness()
+    )
+    assert status == "posted"
+    text = fake.turns[-1][1]["text"]
+    assert (
+        "в теме всего реплик — 650" in text
+        and "в контексте — 11" in text
+        and "первое пробуждение" in text
+    )
+    task = (
+        settings.topic_dir(SID) / "runs" / store.recent_runs()[0]["exec_id"] / "task.md"
+    ).read_text()
+    assert "#5 GHUM" in task and "#641 GHUM" in task and "#640 GHUM" not in task
+    hist = settings.topic_dir(SID) / "work" / "history"
+    assert sum(1 for _ in (hist / "topic.md").open()) == 650
+    assert sum(1 for _ in (hist / "events.jsonl").open()) == 650
+    t = store.get_topic(SID)
+    assert t.last_event_id == 650 and t.history_last_id == 650 and t.message_count == 650
+    # Second wake: only the new message, history grows by one line.
+    fake.add_message(SID, text="новое", author="GHUMAN", to=[client.account], eid=651)
+    await run_wake(SID, client=client, store=store, settings=settings, harness=EchoHarness())
+    text = fake.turns[-1][1]["text"]
+    assert (
+        "в контексте — 1" in text
+        and "новых с прошлого пробуждения — 1" in text
+        and "первое пробуждение" not in text
+    )
+    assert sum(1 for _ in (hist / "topic.md").open()) == 651
+    assert store.get_topic(SID).message_count == 651
+
+
+def test_select_context_keeps_addressed_outside_tail():
+    from pavuuk.runner import _select_context
+    from tests.test_runner import mk
+
+    msgs = [mk(i, addressed=(i == 1)) for i in range(1, 31)]
+    ctx = _select_context(msgs, 10)
+    assert [m.event_id for m in ctx] == [1] + list(range(21, 31))
+    assert _select_context(msgs[:3], 10) == msgs[:3]
+
+
+def mk(i, addressed=False):
+    from pavuuk.harness import Message
+
+    return Message(
+        event_id=i, author="A", name="A", kind="human", text=f"m{i}", ts=None, addressed=addressed
+    )
+
+
+@run_async
+async def test_history_backfills_when_cursor_predates_history_file(client, fake, store, settings):
+    # A topic processed before the history feature: cursor at 5, history file empty.
+    for i in range(1, 6):
+        human(fake, client.account, f"old{i}", eid=i)
+    store.upsert_topic(SID, title="T", owner=None)
+    store.set_last_event_id(SID, 5)
+    for i in store_replay(range(1, 6)):  # mark 1..5 as seen, as a previous wake would have
+        store.mark_event(i, SID, "console/userMessage", "GHUMAN", "human", None)
+    human(fake, client.account, "new", eid=6)
+    await run_wake(SID, client=client, store=store, settings=settings, harness=EchoHarness())
+    hist = settings.topic_dir(SID) / "work" / "history"
+    lines = [ln for ln in (hist / "topic.md").read_text().splitlines() if ": " in ln]
+    assert [ln.split(" ")[2] for ln in lines] == [f"#{i}" for i in range(1, 7)]
+    t = store.get_topic(SID)
+    assert t.history_last_id == 6 and t.message_count == 6 and t.last_event_id == 6
+    assert "в контексте — 1" in fake.turns[-1][1]["text"]
+
+
+def store_replay(it):
+    return list(it)

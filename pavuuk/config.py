@@ -38,6 +38,9 @@ class Settings:
     # reply shaping
     max_reply_chars: int = 4000
     max_attachment_bytes: int = 10 * 1024 * 1024
+    context_messages: int = (
+        10  # last N messages of a topic given to the harness; full history stays on disk
+    )
 
     @classmethod
     def from_env(cls, env_file: Path | None = None) -> Settings:
@@ -56,6 +59,7 @@ class Settings:
             log_level=os.environ.get("LOG_LEVEL", "INFO"),
             max_reply_chars=_int("MAX_REPLY_CHARS", 4000),
             max_attachment_bytes=_int("MAX_ATTACHMENT_BYTES", 10 * 1024 * 1024),
+            context_messages=_int("CONTEXT_MESSAGES", 10),
         )
 
     @property

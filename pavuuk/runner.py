@@ -1,12 +1,20 @@
-"""One wake of one topic: events -> messages -> harness -> reply -> ack. See docs/design.md §3."""
+"""One wake of one topic: events -> history file + context -> harness -> reply -> ack.
+
+Context policy (docs/design.md §3): the harness sees the last CONTEXT_MESSAGES messages of the topic
+plus every message addressed to us since our last wake; the full history is kept as files under
+work/history/ for the harness to search with its own tools.
+Shapes: docs/montagora-api-notes.md.
+"""
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
 import uuid
 from pathlib import Path
+from typing import Any
 
 from .config import Settings
 from .harness import Attachment, Harness, HarnessInput, Message, format_task, sanitize_reply
@@ -16,6 +24,10 @@ from .store import Store
 log = logging.getLogger("pavuuk.runner")
 
 _SAFE = re.compile(r"[^A-Za-z0-9._-]+")
+_CONSOLE_METHODS = {
+    "console/participant",
+    "console/status",
+}  # rendered into topic.md besides messages
 
 
 def safe_name(name: str) -> str:
@@ -30,6 +42,8 @@ async def run_wake(
     t0 = time.time()
     topic = store.get_topic(sid)
     after = topic.last_event_id if topic else 0
+    hist_after = topic.history_last_id if topic else 0
+    first_wake = after == 0
     sess = await client.session_all(sid, after=after)
     info = sess.get("session") or {}
     topic = store.upsert_topic(sid, title=info.get("title"), owner=info.get("owner"))
@@ -39,6 +53,22 @@ async def run_wake(
     ]
     max_id = max([e["id"] for e in events], default=topic.last_event_id)
 
+    # 1. Full history -> files under work/history/ (cheap, no LLM); the harness greps them.
+    #    If the file lags behind our cursor (topic processed before the history existed),
+    #    backfill the older events once.
+    hist_events = events
+    if hist_after < after:
+        older = await client.session_all(sid, after=hist_after)
+        hist_events = [e for e in older.get("events") or [] if e.get("id", 0) <= after] + events
+    hist_dir = settings.topic_dir(sid) / "work" / "history"
+    hist_dir.mkdir(parents=True, exist_ok=True)
+    new_hist = [e for e in hist_events if e["id"] > topic.history_last_id]
+    hist_lines = _append_history(hist_dir, new_hist, topic.message_count)
+    store.set_history(
+        sid, max([e["id"] for e in new_hist], default=topic.history_last_id), hist_lines
+    )
+
+    # 2. New messages since our last cursor.
     messages: list[Message] = []
     attachments: list[Attachment] = []
     for e in events:
@@ -83,6 +113,11 @@ async def run_wake(
         log.info("sid=%s -> %s (events up to %d), ack", sid[:8], status, max_id)
         return status
 
+    # 3. Context: everything new if it fits, else the tail; addressed ones always in.
+    new_count = len(messages)
+    context = _select_context(messages, settings.context_messages)
+    attachments = [a for a in attachments if a.event_id in {m.event_id for m in context}]
+
     user = addressed_msgs[-1].author
     run_dir = settings.topic_dir(sid) / "runs" / exec_id
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -91,24 +126,31 @@ async def run_wake(
     inbox_dir.mkdir(parents=True, exist_ok=True)
     store.start_run(exec_id, sid, user=user, harness=harness.name, started=t0)
     log.info(
-        "sid=%s exec=%s user=%s messages=%d attachments=%d",
+        "sid=%s exec=%s user=%s new=%d context=%d total=%d first_wake=%s",
         sid[:8],
         exec_id[:8],
         user[:4] + "…",
-        len(messages),
-        len(attachments),
+        new_count,
+        len(context),
+        hist_lines,
+        first_wake,
     )
 
     await _save_attachments(attachments, inbox_dir, client=client, settings=settings)
 
+    hist_rel = hist_dir.relative_to(workdir)
     inp = HarnessInput(
         sid=sid,
         title=topic.title,
         user=user,
-        messages=messages,
+        messages=context,
         attachments=attachments,
         workdir=workdir,
         run_dir=run_dir,
+        new_since_last_wake=new_count,
+        total_messages=hist_lines,
+        first_wake=first_wake,
+        history_dir=hist_rel,
     )
     (run_dir / "task.md").write_text(format_task(inp), encoding="utf-8")
 
@@ -149,6 +191,52 @@ async def run_wake(
             log.error("sid=%s ack failed: %s", sid[:8], e)
     log.info("sid=%s exec=%s -> %s (%.1fs)", sid[:8], exec_id[:8], status, time.time() - t0)
     return status
+
+
+def _select_context(messages: list[Message], limit: int) -> list[Message]:
+    """All new messages while they fit into `limit`; otherwise the last `limit` of them plus every
+    message addressed to us. Order is preserved."""
+    if len(messages) <= limit:
+        return messages
+    keep_ids = {m.event_id for m in messages[-limit:]} | {
+        m.event_id for m in messages if m.addressed
+    }
+    return [m for m in messages if m.event_id in keep_ids]
+
+
+def _fmt_ts(ts: float | None) -> str:
+    return time.strftime("%Y-%m-%d %H:%M", time.gmtime(ts)) if ts else "--"
+
+
+def _append_history(hist_dir: Path, events: list[dict[str, Any]], lines_before: int) -> int:
+    """Append new events to history/events.jsonl; render messages and
+    participant changes into history/topic.md. Returns the message line count."""
+    lines = 0
+    with (
+        (hist_dir / "events.jsonl").open("a", encoding="utf-8") as raw,
+        (hist_dir / "topic.md").open("a", encoding="utf-8") as md,
+    ):
+        for e in events:
+            raw.write(json.dumps(e, ensure_ascii=False) + "\n")
+            method = e.get("method")
+            d = e.get("data") or {}
+            if method == "console/userMessage":
+                to = ",".join(str(x)[:4] + "…" + str(x)[-4:] for x in (d.get("to") or []))
+                name = (d.get("provenance") or {}).get("name") or str(d.get("author"))[:4] + "…"
+                md.write(f"[{_fmt_ts(e.get('ts'))}] #{e['id']} {name} ({d.get('author_kind')})")
+                if to:
+                    md.write(f" → {to}")
+                text = str(d.get("text") or "").replace("\n", "\n    ")
+                md.write(f": {text}\n")
+                lines += 1
+                for a in d.get("attachments") or []:
+                    md.write(
+                        f"    [вложение {a.get('name')} · {a.get('size')} B · id {a.get('id')}]\n"
+                    )
+            elif method in _CONSOLE_METHODS and method != "console/status":
+                brief = json.dumps(d, ensure_ascii=False)[:200]
+                md.write(f"[{_fmt_ts(e.get('ts'))}] #{e['id']} {method} {brief}\n")
+    return lines_before + lines
 
 
 async def _save_attachments(
