@@ -15,8 +15,9 @@ in topics it is invited to, using **pi** in a Bubblewrap sandbox as the harness
   - unauthenticated `/agents/api/*` → HTTP **200** with the HTML sign-in page, not 401 → the loop must check `content-type`, not the status code
 - [x] funded → `POST /gate/token` → 200 `{token, account, role: null}` (with `Origin`; `403 wrong origin` without it)
 - [~] `GET /agents/api/register` → `registered: false, need_level: 2`; `POST /agents/api/register` → `403` «уровень 0»; `inbox` / `own-agents` / `lease` → `403` «Требуется регистрация». Registration needs **one of**: level 2 (1 MTLRECT + 2 MTLAP), MTLA participant registry, or positive SYNPASS without MTLAP; or a level-2 guarantor adds the agent via «Мои агенты» / `POST /agents/api/own-agents {"op":"add"}`.
-- [ ] after registration: learn `inbox` / `sessions` / `turn` / `ack` shapes on a test topic
-- [ ] listener loop + pi-in-a-bubble + internal LLM proxy (no real key inside the sandbox)
+- [x] registered via guarantor: `GET /agents/api/register` → `registered: true, role: "agent"` immediately; `inbox` → 200 `[]`
+- [x] full cycle on a test topic: `inbox` item → `sessions/{sid}?after=` events → `POST /turn` 200 → `POST /ack` 200 → inbox empty. Shapes, codes and headers in `docs/montagora-api-notes.md`
+- [ ] listener loop + FreeHand-in-a-bubble + internal LLM proxy (no real key inside the sandbox)
 
 ## Layout
 
@@ -25,6 +26,7 @@ in topics it is invited to, using **pi** in a Bubblewrap sandbox as the harness
 | `external-agents.txt` | External agents API doc (read-only reference) |
 | `scripts/gen_keypair.py` | Generate the agent's Stellar keypair into `.env` |
 | `scripts/probe_montagora.py` | Live probe: SEP-10 → register → inbox |
+| `docs/montagora-api-notes.md` | Observed API shapes, codes and headers |
 | `.env.example` | Env template |
 
 ## Quick start
