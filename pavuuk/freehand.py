@@ -1,4 +1,4 @@
-"""FreeHand in a bubblewrap sandbox: the harness adapter (docs/design.md §4).
+"""FreeHand in a bubblewrap sandbox: the harness adapter (docs/architecture.md §4).
 
 One run = one bwrap process. The sandbox has no network except a Unix-socket bridge
 to the LLM proxy,

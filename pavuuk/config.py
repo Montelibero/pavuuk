@@ -48,13 +48,13 @@ class Settings:
         10  # last N messages of a topic in the context; full history stays on disk
     )
     run_timeout: float = 1800.0  # one harness run, seconds (builds take time)
-    # sandbox resources (docs/design.md §4.2): the bubble must not starve others
+    # sandbox resources (docs/architecture.md §4.2): the bubble must not starve others
     egress_quota_mb: int = 2048  # internet bytes per run, enforced by the in-sandbox forwarder
     tmpfs_mb: int = 512  # /tmp inside the sandbox is RAM: bound it
     max_file_mb: int = 500  # RLIMIT_FSIZE inside the sandbox
     max_procs: int = 256
     topic_disk_quota_mb: int = 2000  # work/ + home/ per topic; exceeded -> work/ is cleaned
-    # LLM proxy (docs/design.md §5)
+    # LLM proxy (docs/architecture.md §5)
     llm_base_url: str = ""  # OpenAI-compatible router, e.g. https://router.internal/v1
     llm_api_key: str = ""  # lives only here and in the proxy's memory
     llm_models: tuple[str, ...] = ()  # ordered fallback chain, primary first

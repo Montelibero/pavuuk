@@ -1,8 +1,8 @@
 """One wake of one topic: events -> history file + context -> harness -> reply -> ack.
 
-Context policy (docs/design.md §3): the harness sees the last CONTEXT_MESSAGES messages of the topic
-plus every message addressed to us since our last wake; the full history is kept as files under
-work/history/ for the harness to search with its own tools.
+Context policy (docs/architecture.md §3): the harness sees the last CONTEXT_MESSAGES messages
+of the topic plus every message addressed to us since our last wake; the full history is kept
+as files under work/history/ for the harness to search with its own tools.
 Shapes: docs/montagora-api-notes.md.
 """
 

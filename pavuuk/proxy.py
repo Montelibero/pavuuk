@@ -1,4 +1,4 @@
-"""LLM reverse proxy (docs/design.md §5): the only holder of the upstream key.
+"""LLM reverse proxy (docs/architecture.md §5): the only holder of the upstream key.
 
 Listens on a Unix socket that the sandbox's forwarder bridges to. Per request:
 scoped token -> limits -> upstream with fallback along LLM_MODELS -> SSE passthrough -> usage row.

@@ -3,7 +3,7 @@
 Speaks the minimal HTTP forward-proxy protocol over a Unix socket (bridged by the in-sandbox
 forwarder): `CONNECT host:port` for HTTPS/TLS, absolute-form request lines for plain HTTP.
 
-Policy (docs/design.md §6): every resolved address of the target must be globally routable
+Policy (docs/architecture.md §6): every resolved address of the target must be globally routable
 (`ipaddress.ip_address(...).is_global`), which excludes RFC1918, loopback, link-local (cloud
 metadata included), CGNAT 100.64.0.0/10 (Tailscale), Docker 172.16.0.0/12, benchmarking,
 multicast, reserved, and the IPv6 ULA/link-local ranges. The connection is made to the vetted IP,

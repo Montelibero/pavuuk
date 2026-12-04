@@ -1,7 +1,7 @@
 """Admin surface: one JSON document with everything we count, and an HTML page rendered from it.
 
 JSON (`/stats`): overview, listener, topics (dialogs), users, runs, LLM usage, per-user limits, egress.
-HTML (`/`): the same data as tables. Both are localhost-only (docs/runbook.md).
+HTML (`/`): the same data as tables. Both are localhost-only (docs/runbooks/production.md).
 """
 
 from __future__ import annotations
