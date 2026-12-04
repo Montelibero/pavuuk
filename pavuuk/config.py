@@ -42,7 +42,8 @@ class Settings:
     log_level: str = "INFO"
     # reply shaping and context
     max_reply_chars: int = 4000
-    reply_plain_text: bool = True  # strip markdown: the console renders replies as plain text
+    # REPLY_PLAIN_TEXT=1 strips markdown to plain text (fallback mode); the console renders markdown
+    reply_plain_text: bool = False
     max_attachment_bytes: int = 10 * 1024 * 1024
     context_messages: int = (
         10  # last N messages of a topic in the context; full history stays on disk

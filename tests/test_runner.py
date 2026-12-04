@@ -274,9 +274,9 @@ def test_plainify_strips_markdown_for_the_console():
     assert "~~" not in out and "__" not in out and "![" not in out
     assert "print('x')" in out and "- пункт" in out and "- ещё" in out and "1. первый" in out
     assert "ссылка (https://x.y)" in out and "https://i.p/1.png" in out
-    # sanitize: plain by default, and the switch keeps markdown when asked
-    assert sanitize_reply("**x**", 100) == "x"
-    assert sanitize_reply("**x**", 100, plain=False) == "**x**"
+    # sanitize keeps markdown by default (the console renders it); plain=True strips it
+    assert sanitize_reply("**x**", 100) == "**x**"
+    assert sanitize_reply("**x**", 100, plain=True) == "x"
 
 
 def test_format_task_instruction_follows_plain_switch(tmp_path):

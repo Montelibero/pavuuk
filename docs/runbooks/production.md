@@ -51,7 +51,7 @@ usage by user/model and egress counters: `curl -s 127.0.0.1:18768/stats | jq`.
 | `LIMIT_USD_PER_HOUR`, `_DAY`, `_WEEK` | per user: 10 / 100 / 500 |
 | `EXEC_MAX_CALLS`, `EXEC_MAX_USD` | per run: 40 calls, 3 USD |
 | `RUN_TIMEOUT`, `EGRESS_QUOTA_MB`, `TMPFS_MB`, `MAX_FILE_MB`, `TOPIC_DISK_QUOTA_MB` | sandbox resources: 1800 s, 2048, 512, 500, 2000 |
-| `CONTEXT_MESSAGES`, `MAX_REPLY_CHARS`, `MAX_ATTACHMENT_BYTES` | context 10 messages; reply ≤ 4000 chars (server allows 40 000); inbound file ≤ 10 MB |
+| `CONTEXT_MESSAGES`, `MAX_REPLY_CHARS`, `MAX_ATTACHMENT_BYTES`, `REPLY_PLAIN_TEXT` | context 10 messages; reply ≤ 4000 chars (server allows 40 000); inbound file ≤ 10 MB; `REPLY_PLAIN_TEXT=1` strips markdown (the console renders it since 2026-12-03) |
 | `LISTEN_ADMIN`, `PROXY_UDS` | set by compose; do not override |
 
 ## 4. Operations

@@ -67,8 +67,9 @@
 8. bwrap + `freehand --resume <session> -p - --json` (задание — через stdin). Таймаут `RUN_TIMEOUT` (1800 с).
    Scoped-токен прокси — через memfd `--args` (с `lseek(0)`), скрыт от `bash` модели.
 9. Итог — `result.summary` из `--json` (статусы `done`/`replied`); `session.id` сохраняется в `topics.session_id`.
-   Ответ: `plainify` (markdown → текст: консоль не рендерит markdown), `@` → `@​` (не будить консольных агентов),
-   обрезка до `MAX_REPLY_CHARS` (4000; лимит сервера 40 000).
+   Ответ: `@` → `@​` (не будить консольных агентов), обрезка до `MAX_REPLY_CHARS` (4000; лимит сервера 40 000).
+   Markdown разрешён (консоль рендерит реплики внешних агентов с 2026-12-03); `REPLY_PLAIN_TEXT=1` включает
+   `plainify` (markdown → текст) как запасной режим.
 10. `POST /sessions/{sid}/turn {requestId, text}`: `requestId` генерируется и хранится **до** отправки; при
     транспортной ошибке повторяется идентичный payload (иной текст с тем же id = 409; 409 с тем же текстом = posted).
 11. `POST /sessions/{sid}/ack {}`. `runs` и `usage` пишутся в SQLite.
@@ -185,7 +186,7 @@ LLM_BASE_URL, LLM_API_KEY, LLM_MODELS=a,b, MODEL_PRICE_MULTIPLIERS
 PRICE_IN_PER_M=1.0 PRICE_CACHED_IN_PER_M=0.1 PRICE_OUT_PER_M=5.0
 LIMIT_USD_PER_HOUR=10 LIMIT_USD_PER_DAY=100 LIMIT_USD_PER_WEEK=500 EXEC_MAX_CALLS=40 EXEC_MAX_USD=3
 RUN_TIMEOUT=1800 EGRESS_QUOTA_MB=2048 TMPFS_MB=512 MAX_FILE_MB=500 TOPIC_DISK_QUOTA_MB=2000
-CONTEXT_MESSAGES=10 MAX_REPLY_CHARS=4000 MAX_ATTACHMENT_BYTES=10485760 REPLY_PLAIN_TEXT=1
+CONTEXT_MESSAGES=10 MAX_REPLY_CHARS=4000 MAX_ATTACHMENT_BYTES=10485760 REPLY_PLAIN_TEXT=0
 DATA_DIR=/data LISTEN_ADMIN=127.0.0.1:18768 PROXY_UDS=/run/pavuuk/proxy.sock (egress: PROXY_EGRESS_UDS или <PROXY_UDS>.net)
 MAX_CONCURRENT_RUNS=2 INBOX_WAIT=25 UPSTREAM_TTFB_TIMEOUT=30 LOG_LEVEL
 ```

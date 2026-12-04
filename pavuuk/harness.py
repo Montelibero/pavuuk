@@ -113,9 +113,9 @@ class EchoHarness:
         return HarnessOutput(text="\n".join(lines), meta={"duration_ms": 0})
 
 
-def sanitize_reply(text: str, max_chars: int, *, plain: bool = True) -> str:
-    """Make the reply safe to post: plain text (the console renders no markdown), no live
-    @-mentions (they wake console agents), bounded length."""
+def sanitize_reply(text: str, max_chars: int, *, plain: bool = False) -> str:
+    """Make the reply safe to post: no live @-mentions (they wake console agents), bounded
+    length; `plain=True` also strips markdown (fallback mode, REPLY_PLAIN_TEXT=1)."""
     text = (text or "").strip()
     if not text:
         return text
@@ -133,11 +133,12 @@ def _fmt_hm(ts: float | None) -> str:
     return time.strftime("%H:%M", time.gmtime(ts)) if ts else "--:--"
 
 
-def format_task(inp: HarnessInput, *, plain: bool = True) -> str:
+def format_task(inp: HarnessInput, *, plain: bool = False) -> str:
     """The task text handed to a harness: context header + messages + files.
 
-    `plain`: the console renders external agents' replies as plain text (no markdown), so
-    the agent is told to write without markup; flip with REPLY_PLAIN_TEXT when it renders it."""
+    `plain=True` tells the agent to write without markdown (the console used to render
+    external agents' replies as plain text; fixed by the console on 2026-12-03, so markdown
+    is the default)."""
     import time
 
     now = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
