@@ -282,8 +282,16 @@ async def test_extractor_calls_the_real_maintenance_llm_signature(tmp_path, monk
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(json.loads(request.content))
+        chunks = [
+            {"choices": [{"delta": {"role": "assistant", "content": "- [2026-12-04] "}}]},
+            {"choices": [{"delta": {"content": "факт"}, "finish_reason": "stop"}]},
+        ]
+        body = (
+            "".join(f"data: {json.dumps(c, ensure_ascii=False)}\n\n" for c in chunks)
+            + "data: [DONE]\n\n"
+        )
         return httpx.Response(
-            200, json={"choices": [{"message": {"content": "- [2026-12-04] факт"}}]}
+            200, content=body.encode("utf-8"), headers={"content-type": "text/event-stream"}
         )
 
     settings = Settings(
@@ -304,10 +312,52 @@ async def test_extractor_calls_the_real_maintenance_llm_signature(tmp_path, monk
     s.mark_event(1, "s1", "console/userMessage", me, "human", t0)
     ex = NoteExtractor(settings, s, llm.complete)
     assert await ex.update(me, "Вася") is True
-    assert seen and seen[0]["max_tokens"] == 900 and seen[0]["model"] == "m"
+    assert (
+        seen
+        and seen[0]["max_tokens"] == 900
+        and seen[0]["model"] == "m"
+        and seen[0]["stream"] is True
+    )
     assert (
         seen[0]["messages"][0]["role"] == "system" and "Вася" in seen[0]["messages"][1]["content"]
     )
     assert "- [2026-12-04] факт" in read_notes(settings, me)
     await llm._http.aclose()
     s.close()
+
+
+@run_async
+async def test_maintenance_llm_reports_empty_stream_details(tmp_path):
+    import httpx
+
+    from pavuuk.llm import MaintenanceError, MaintenanceLLM
+    from pavuuk.proxy import TokenMinter
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        chunk = {"choices": [{"delta": {"reasoning_content": "думаю…"}, "finish_reason": "length"}]}
+        return httpx.Response(
+            200,
+            content=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode(),
+            headers={"content-type": "text/event-stream"},
+        )
+
+    settings = Settings(
+        montagora_host="x",
+        stellar_secret="s",
+        data_dir=tmp_path,
+        llm_models=("m",),
+        proxy_uds=str(tmp_path / "p.sock"),
+    )
+    llm = MaintenanceLLM(settings, TokenMinter(b"k" * 32), settings.proxy_uds)
+    await llm._http.aclose()
+    llm._http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    try:
+        await llm.complete("s", "u", max_tokens=10)
+        raise AssertionError("expected MaintenanceError")
+    except MaintenanceError as e:
+        assert (
+            "finish_reason='length'" in str(e)
+            and "reasoning_chars" in str(e)
+            and "model=m" in str(e)
+        )
+    await llm._http.aclose()

@@ -6,6 +6,7 @@ counted in `usage` separately, exempt from user limits, still bounded by the per
 
 from __future__ import annotations
 
+import json
 import logging
 import uuid
 from typing import Any
@@ -37,7 +38,10 @@ class MaintenanceLLM:
     async def complete(
         self, system: str, user: str, *, max_tokens: int, purpose: str = "notes"
     ) -> str:
-        """One chat completion; returns the text. Raises MaintenanceError on any failure."""
+        """One streamed chat completion, aggregated to text; raises MaintenanceError on failure.
+
+        Streaming is used because that is the path the harness already uses with this router; the
+        non-streamed path of some routers returns an empty `content`."""
         model = self.settings.llm_models[0] if self.settings.llm_models else ""
         if not model:
             raise MaintenanceError("LLM_MODELS is empty")
@@ -49,23 +53,48 @@ class MaintenanceLLM:
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
             "max_tokens": max_tokens,
             "temperature": 0.2,
-            "stream": False,
+            "stream": True,
         }
+        parts: list[str] = []
+        finish: str | None = None
+        reasoning_chars = 0
+        first_keys: list[str] = []
         try:
-            r = await self._http.post(
+            async with self._http.stream(
+                "POST",
                 "http://pavuuk-proxy/v1/chat/completions",
                 json=body,
                 headers={"Authorization": f"Bearer {token}"},
-            )
+            ) as r:
+                if r.status_code != 200:
+                    raise MaintenanceError(
+                        f"proxy HTTP {r.status_code}: {(await r.aread())[:200]!r}"
+                    )
+                async for line in r.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    payload = line[5:].strip()
+                    if payload == "[DONE]":
+                        break
+                    try:
+                        obj = json.loads(payload)
+                    except ValueError:
+                        continue
+                    for ch in obj.get("choices") or []:
+                        finish = ch.get("finish_reason") or finish
+                        delta = ch.get("delta") or {}
+                        if not first_keys and delta:
+                            first_keys = sorted(delta.keys())
+                        parts.append(str(delta.get("content") or ""))
+                        reasoning_chars += len(str(delta.get("reasoning_content") or ""))
+        except MaintenanceError:
+            raise
         except httpx.HTTPError as e:
             raise MaintenanceError(f"proxy unreachable: {e!r}") from e
-        if r.status_code != 200:
-            raise MaintenanceError(f"proxy HTTP {r.status_code}: {r.text[:200]}")
-        data = r.json()
-        try:
-            text = str(((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
-        except Exception as e:  # noqa: BLE001
-            raise MaintenanceError(f"bad completion shape: {e}") from e
-        if not text.strip():
-            raise MaintenanceError("empty completion")
-        return text.strip()
+        text = "".join(parts).strip()
+        if not text:
+            raise MaintenanceError(
+                f"empty completion (finish_reason={finish!r}, reasoning_chars={reasoning_chars}, "
+                f"delta_keys={first_keys}, model={model})"
+            )
+        return text
