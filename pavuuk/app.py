@@ -24,7 +24,9 @@ from .egress import EgressProxy
 from .freehand import FreehandHarness
 from .harness import EchoHarness, Harness
 from .listener import ListenerState, listen_forever
+from .llm import MaintenanceLLM
 from .montagora import MontagoraClient
+from .notes import NoteExtractor
 from .proxy import TokenMinter, create_proxy_app, make_upstream_client
 from .runner import run_wake
 from .store import Store
@@ -104,10 +106,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 egress = EgressProxy(uds_net)
                 await egress.serve()
             harness = build_harness(settings, minter, uds, uds_net)
+            notes = None
+            if uds is not None:  # maintenance completions go through the proxy (system token)
+                notes = NoteExtractor(
+                    settings, store, MaintenanceLLM(settings, minter, uds).complete
+                )
 
             async def run_once(sid: str) -> str:
                 return await run_wake(
-                    sid, client=client, store=store, settings=settings, harness=harness
+                    sid, client=client, store=store, settings=settings, harness=harness, notes=notes
                 )
 
             dispatcher = Dispatcher(run_once, max_concurrent=settings.max_concurrent_runs)
@@ -136,6 +143,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 listener.cancel()
                 await asyncio.gather(listener, return_exceptions=True)
                 await dispatcher.drain()
+                if notes is not None:
+                    await notes.drain()
                 if proxy_server is not None:
                     proxy_server.should_exit = True
                 if proxy_task is not None:

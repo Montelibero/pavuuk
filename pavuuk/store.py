@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS topics (
@@ -66,6 +66,16 @@ CREATE TABLE IF NOT EXISTS usage (
 );
 CREATE INDEX IF NOT EXISTS usage_user_ts ON usage (user, ts);
 CREATE INDEX IF NOT EXISTS usage_exec ON usage (exec_id);
+CREATE TABLE IF NOT EXISTS users (
+    addr TEXT PRIMARY KEY,
+    name TEXT,
+    first_seen REAL NOT NULL,
+    last_seen REAL NOT NULL,
+    message_count INTEGER NOT NULL DEFAULT 0,
+    extracted_until_ts REAL,
+    extract_count INTEGER NOT NULL DEFAULT 0,
+    notes_updated_at REAL
+);
 """
 
 # (from_version, to_version, statements) applied in order on an existing database file.
@@ -80,6 +90,7 @@ _MIGRATIONS: list[tuple[int, int, list[str]]] = [
     ),
     (2, 3, []),  # usage table is created by the schema above (IF NOT EXISTS)
     (3, 4, ["ALTER TABLE events_seen ADD COLUMN name TEXT"]),  # display name of the author
+    (4, 5, []),  # users table is created by the schema above (IF NOT EXISTS)
 ]
 
 
@@ -204,6 +215,47 @@ class Store:
             (event_id, sid, method, author, author_kind, ts, name),
         )
         self._db.commit()
+
+    # -- users (notes) ---------------------------------------------------------------
+    def user_seen(self, addr: str, name: str | None, ts: float) -> None:
+        if not addr:
+            return
+        self._db.execute(
+            "INSERT INTO users (addr, name, first_seen, last_seen, message_count) "
+            "VALUES (?,?,?,?,1) "
+            "ON CONFLICT(addr) DO UPDATE SET name=COALESCE(excluded.name, users.name), "
+            "first_seen=MIN(users.first_seen, excluded.first_seen), "
+            "last_seen=MAX(users.last_seen, excluded.last_seen), "
+            "message_count=users.message_count+1",
+            (addr, name, ts, ts),
+        )
+        self._db.commit()
+
+    def get_user(self, addr: str) -> dict | None:
+        row = self._db.execute("SELECT * FROM users WHERE addr=?", (addr,)).fetchone()
+        return dict(row) if row else None
+
+    def mark_extracted(self, addr: str, until_ts: float, now: float | None = None) -> None:
+        self._db.execute(
+            "UPDATE users SET extracted_until_ts=MAX(COALESCE(extracted_until_ts, 0), ?), "
+            "extract_count=extract_count+1, notes_updated_at=? WHERE addr=?",
+            (until_ts, now or time.time(), addr),
+        )
+        self._db.commit()
+
+    def user_sids_since(self, addr: str, since_ts: float | None) -> list[str]:
+        if since_ts is None:
+            rows = self._db.execute(
+                "SELECT DISTINCT sid FROM events_seen WHERE author=? AND author_kind='human'",
+                (addr,),
+            ).fetchall()
+        else:
+            rows = self._db.execute(
+                "SELECT DISTINCT sid FROM events_seen "
+                "WHERE author=? AND author_kind='human' AND ts>?",
+                (addr, since_ts),
+            ).fetchall()
+        return [r["sid"] for r in rows]
 
     # -- admin: summaries ------------------------------------------------------------
     def topics_summary(self) -> list[dict]:

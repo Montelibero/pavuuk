@@ -97,6 +97,7 @@ def build_argv(
     model: str,
     uds_net: Path | None = None,
     quota_bytes: int = 0,
+    notes_files: list[tuple[Path, Path]] | None = None,
     tmpfs_mb: int = 512,
     cpu_time_sec: int = 1800,
     max_file_mb: int = 500,
@@ -245,6 +246,8 @@ def build_argv(
     ]
     if uds_net is not None:
         argv += ["--ro-bind", str(uds_net), SANDBOX_UDS_NET]
+    for host_path, sandbox_path in notes_files or []:  # user notes, read-only, present users only
+        argv += ["--ro-bind", str(host_path), str(sandbox_path)]
         proxy = f"http://127.0.0.1:{FORWARDER_PORT_NET}"
         env += [
             "HTTP_PROXY",
@@ -305,6 +308,11 @@ class FreehandHarness:
             model=self.model,
             uds_net=self.uds_net,
             quota_bytes=self.settings.egress_quota_mb * 1024 * 1024,
+            notes_files=[
+                (p.notes_file, Path("/users") / f"{p.addr}.md")
+                for p in inp.participants
+                if p.notes_file
+            ],
             tmpfs_mb=self.settings.tmpfs_mb,
             cpu_time_sec=int(self.settings.run_timeout),
             max_file_mb=self.settings.max_file_mb,

@@ -55,6 +55,14 @@ class Settings:
     max_file_mb: int = 500  # RLIMIT_FSIZE inside the sandbox
     max_procs: int = 256
     topic_disk_quota_mb: int = 2000  # work/ + home/ per topic; exceeded -> work/ is cleaned
+    # user notes (docs/architecture.md §5.7, backlog 2.1): per-user memory files
+    notes_enabled: bool = True
+    notes_max_lines: int = 40
+    notes_max_bytes: int = 4096
+    notes_new_user_messages: int = 20  # "new user" until this many messages ...
+    notes_new_user_days: int = 7  # ... and this many days since first seen
+    notes_sleep_hours: int = 24  # established users: refresh at most this often
+    notes_top_lines: int = 5  # facts per participant shown in the task header
     # LLM proxy (docs/architecture.md §5)
     llm_base_url: str = ""  # OpenAI-compatible router, e.g. https://router.internal/v1
     llm_api_key: str = ""  # lives only here and in the proxy's memory
@@ -97,6 +105,13 @@ class Settings:
             max_file_mb=_int("MAX_FILE_MB", 500),
             max_procs=_int("MAX_PROCS", 256),
             topic_disk_quota_mb=_int("TOPIC_DISK_QUOTA_MB", 2000),
+            notes_enabled=os.environ.get("NOTES_ENABLED", "1").strip() not in ("0", "false", "no"),
+            notes_max_lines=_int("NOTES_MAX_LINES", 40),
+            notes_max_bytes=_int("NOTES_MAX_BYTES", 4096),
+            notes_new_user_messages=_int("NOTES_NEW_USER_MESSAGES", 20),
+            notes_new_user_days=_int("NOTES_NEW_USER_DAYS", 7),
+            notes_sleep_hours=_int("NOTES_SLEEP_HOURS", 24),
+            notes_top_lines=_int("NOTES_TOP_LINES", 5),
             llm_base_url=os.environ.get("LLM_BASE_URL", "").strip(),
             llm_api_key=os.environ.get("LLM_API_KEY", "").strip(),
             llm_models=tuple(

@@ -77,7 +77,14 @@
     `turn(attachments=[ids])`; отправленные переносятся в `outbox/.sent/`, не отправленные остаются; ошибки — строкой
     в тексте реплики и в лог. Пустой текст с вложением допустим.
 12. `POST /sessions/{sid}/ack {}`. `runs` и `usage` пишутся в SQLite.
-13. Ошибка харнесса/пустой ответ без файлов/таймаут → одна реплика «не смог ответить (внутренняя ошибка)» + `ack`;
+13. **Заметки о пользователях** (M7): каждый автор-человек фиксируется в `users` (`message_count`, имя,
+    `first/last_seen`); после `posted` — фоновое обновление заметок для авторов из контекста (`NoteExtractor.spawn`):
+    лёгкая модель через прокси (системный токен) получает текущие факты + новые реплики пользователя из истории тем
+    и возвращает обновлённые `- [дата] факт` (навес валидирует, ≤ `NOTES_MAX_LINES`/`NOTES_MAX_BYTES`) →
+    `data/users/<addr>.md`. Триггеры: новый пользователь (<20 реплик / <7 дней) — после каждого пробуждения; устойчивый —
+    раз в `NOTES_SLEEP_HOURS`. Агенту — топ-`NOTES_TOP_LINES` фактов на участника в шапке задания; полный файл
+    монтируется в песок read-only только присутствующим (`/users/<addr>.md`).
+14. Ошибка харнесса/пустой ответ без файлов/таймаут → одна реплика «не смог ответить (внутренняя ошибка)» + `ack`;
     ошибка `/turn` → `turn_failed`, `ack`. Артефакты прогона: `runs/<exec>/{task.md,stdout.jsonl,stderr.log,reply.txt,bwrap.argv}`.
 
 ## 4. Харнесс в песке
@@ -154,8 +161,10 @@ Docker `cpus: 2`, `mem_limit: 4g`. Доказано smoke-тестом изну�
 - **5.6 Статистика**: `GET /stats` JSON и `GET /` HTML (`admin.py`): диалоги (всего/активные/с сессией),
   пользователи (имя, реплики, USD, окна), прогоны по дням, LLM по пользователю/модели и по дням, egress,
   состояние слушателя.
-- **5.7 Maintenance-запросы** (запланировано, M7/M8): `complete(system, user, max_tokens)` через прокси с системным
-  токеном, без инструментов; в `/stats` отдельно.
+- **5.7 Maintenance-запросы**: `pavuuk/llm.py` `MaintenanceLLM.complete(system, user, max_tokens)` — один вызов
+  chat/completions через прокси по UDS с **системным** токеном (`user=system`, уникальный `exec`), без инструментов,
+  temperature 0.2; ошибки — `MaintenanceError`, вызывающий откладывает. Использует `pavuuk/notes.py` (M7); в `/stats`
+  считаются отдельно (`user=system`).
 
 ## 6. Безопасность
 
@@ -179,8 +188,10 @@ Docker `cpus: 2`, `mem_limit: 4g`. Доказано smoke-тестом изну�
 - `runs(exec_id PK, sid, user, harness, request_id, started, finished, status, reply_chars, error)` — статусы:
   `posted | error | turn_failed | nothing | no_address`
 - `usage(id, ts, user, sid, exec_id, model, status, latency_ms, ttfb_ms, prompt_tokens, completion_tokens, cached_tokens, cost_micro, usage_source, raw_json)`
+- `users(addr PK, name, first_seen, last_seen, message_count, extracted_until_ts, extract_count, notes_updated_at)` —
+  для заметок (M7) и админки.
 - Лимитные окна не материализуются — считаются по `usage` (`user_cost_since`, `exec_spend`).
-- Volume: `pavuuk.db` (WAL — бэкапить каталог целиком), `topics/<sid>/{work,home,runs}`.
+- Volume: `pavuuk.db` (WAL — бэкапить каталог целиком), `topics/<sid>/{work,home,runs}`, `users/<addr>.md` (заметки).
 
 ## 8. Конфигурация (`.env`, не в репо; имена без вендоров)
 
@@ -193,6 +204,7 @@ RUN_TIMEOUT=1800 EGRESS_QUOTA_MB=2048 TMPFS_MB=512 MAX_FILE_MB=500 TOPIC_DISK_QU
 CONTEXT_MESSAGES=10 MAX_REPLY_CHARS=4000 MAX_ATTACHMENT_BYTES=10485760 REPLY_PLAIN_TEXT=0
 DATA_DIR=/data LISTEN_ADMIN=127.0.0.1:18768 PROXY_UDS=/run/pavuuk/proxy.sock (egress: PROXY_EGRESS_UDS или <PROXY_UDS>.net)
 MAX_CONCURRENT_RUNS=2 INBOX_WAIT=25 UPSTREAM_TTFB_TIMEOUT=30 LOG_LEVEL
+NOTES_ENABLED=1 NOTES_MAX_LINES=40 NOTES_MAX_BYTES=4096 NOTES_NEW_USER_MESSAGES=20 NOTES_NEW_USER_DAYS=7 NOTES_SLEEP_HOURS=24 NOTES_TOP_LINES=5
 ```
 
 Полный список с пояснениями — `.env.example`; для prod — `runbooks/production.md`.
@@ -207,6 +219,6 @@ MAX_CONCURRENT_RUNS=2 INBOX_WAIT=25 UPSTREAM_TTFB_TIMEOUT=30 LOG_LEVEL
 
 ## 10. Запланировано (не построено)
 
-M3 пред-проверка лимита перед прогоном; M4 переворот сессии и чистка `runs/`; M7 заметки о пользователях;
-M8 скользящее саммари длинных тем; порядок и критерии — `plans/2026-12-03-next.md`, дизайн — `backlog.md`.
-Сделано: M1, M0+M2, M4b, M5, M6 (исходящие вложения), админка, markdown-ответы.
+M3 пред-проверка лимита перед прогоном; M4 переворот сессии и чистка `runs/`; M8 скользящее саммари длинных тем;
+порядок и критерии — `plans/2026-12-03-next.md`, дизайн — `backlog.md`.
+Сделано: M1, M0+M2, M4b, M5, M6 (исходящие вложения), M7 (заметки о пользователях), админка, markdown-ответы.

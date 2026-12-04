@@ -26,6 +26,7 @@ select = ["E", "F", "I", "UP", "B"]
 
 [tool.ruff.lint.per-file-ignores]
 "pavuuk/admin.py" = ["E501"]  # HTML/CSS template strings
+"pavuuk/notes.py" = ["E501"]  # Russian prompt text
 
 [project.scripts]
 pavuuk = "pavuuk.app:main"

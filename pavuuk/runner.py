@@ -20,6 +20,7 @@ from typing import Any
 from .config import Settings
 from .harness import Attachment, Harness, HarnessInput, Message, format_task, sanitize_reply
 from .montagora import AttachmentTooLarge, MontagoraClient, MontagoraError
+from .notes import NoteExtractor
 from .store import Store
 
 log = logging.getLogger("pavuuk.runner")
@@ -37,7 +38,13 @@ def safe_name(name: str) -> str:
 
 
 async def run_wake(
-    sid: str, *, client: MontagoraClient, store: Store, settings: Settings, harness: Harness
+    sid: str,
+    *,
+    client: MontagoraClient,
+    store: Store,
+    settings: Settings,
+    harness: Harness,
+    notes: NoteExtractor | None = None,
 ) -> str:
     """Process one inbox item. Returns the run status."""
     t0 = time.time()
@@ -83,6 +90,8 @@ async def run_wake(
         store.mark_event(
             e["id"], sid, e.get("method"), author, d.get("author_kind"), e.get("ts"), name
         )
+        if (d.get("author_kind") or "human") == "human" and e.get("ts"):
+            store.user_seen(author, name, float(e["ts"]))
         addressed = client.account in [str(x) for x in (d.get("to") or [])]
         messages.append(
             Message(
@@ -121,6 +130,8 @@ async def run_wake(
     new_count = len(messages)
     context = _select_context(messages, settings.context_messages)
     attachments = [a for a in attachments if a.event_id in {m.event_id for m in context}]
+    humans = {m.author: m.name for m in context if m.kind == "human" and m.author}
+    participants = notes.participants(humans) if notes else []
 
     user = addressed_msgs[-1].author
     run_dir = settings.topic_dir(sid) / "runs" / exec_id
@@ -158,6 +169,7 @@ async def run_wake(
         first_wake=first_wake,
         history_dir=hist_rel,
         session_id=topic.session_id,
+        participants=participants,
         note=(
             "Диск темы превысил квоту: рабочие файлы удалены (кроме history/ и inbox/)."
             if cleaned
@@ -212,6 +224,9 @@ async def run_wake(
             await client.ack(sid)
         except MontagoraError as e:
             log.error("sid=%s ack failed: %s", sid[:8], e)
+        if notes is not None and status == "posted":
+            for addr, name in humans.items():  # background; the reply is already in the topic
+                notes.spawn(addr, name)
     log.info("sid=%s exec=%s -> %s (%.1fs)", sid[:8], exec_id[:8], status, time.time() - t0)
     return status
 
