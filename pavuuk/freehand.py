@@ -319,7 +319,7 @@ class FreehandHarness:
         os.lseek(fd, 0, os.SEEK_SET)  # the child inherits the offset: rewind before exec
         argv = [str(fd) if a == "__FD__" else a for a in argv]
 
-        task = format_task(inp)
+        task = format_task(inp, plain=self.settings.reply_plain_text)
         (inp.run_dir / "task.md").write_text(task, encoding="utf-8")
         t0 = time.time()
         proc = await asyncio.create_subprocess_exec(

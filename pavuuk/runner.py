@@ -164,7 +164,9 @@ async def run_wake(
             else None
         ),
     )
-    (run_dir / "task.md").write_text(format_task(inp), encoding="utf-8")
+    (run_dir / "task.md").write_text(
+        format_task(inp, plain=settings.reply_plain_text), encoding="utf-8"
+    )
 
     session_id: str | None = None
     try:

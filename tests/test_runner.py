@@ -277,3 +277,22 @@ def test_plainify_strips_markdown_for_the_console():
     # sanitize: plain by default, and the switch keeps markdown when asked
     assert sanitize_reply("**x**", 100) == "x"
     assert sanitize_reply("**x**", 100, plain=False) == "**x**"
+
+
+def test_format_task_instruction_follows_plain_switch(tmp_path):
+    from pavuuk.harness import HarnessInput, Message, format_task
+
+    inp = HarnessInput(
+        sid="s",
+        title="T",
+        user="u",
+        exec_id="e",
+        messages=[Message(1, "a", "A", "human", "x", None, True)],
+        attachments=[],
+        workdir=tmp_path,
+        run_dir=tmp_path,
+    )
+    assert "без **" in format_task(inp, plain=True)
+    assert "markdown" in format_task(inp, plain=False) and "без **" not in format_task(
+        inp, plain=False
+    )
