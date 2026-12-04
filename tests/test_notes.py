@@ -300,6 +300,8 @@ async def test_extractor_calls_the_real_maintenance_llm_signature(tmp_path, monk
         data_dir=tmp_path,
         llm_models=("m",),
         proxy_uds=str(tmp_path / "p.sock"),
+        notes_max_tokens=1234,
+        maintenance_extra_body=(("reasoning_effort", "low"),),
     )
     llm = MaintenanceLLM(settings, TokenMinter(b"k" * 32), settings.proxy_uds)
     await llm._http.aclose()
@@ -314,7 +316,8 @@ async def test_extractor_calls_the_real_maintenance_llm_signature(tmp_path, monk
     assert await ex.update(me, "Вася") is True
     assert (
         seen
-        and seen[0]["max_tokens"] == 900
+        and seen[0]["max_tokens"] == 1234
+        and seen[0]["reasoning_effort"] == "low"  # MAINTENANCE_EXTRA_BODY reaches the request
         and seen[0]["model"] == "m"
         and seen[0]["stream"] is True
     )

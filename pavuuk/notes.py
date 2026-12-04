@@ -204,7 +204,7 @@ class NoteExtractor:
             text = await self.complete(
                 SYSTEM_PROMPT.format(max_lines=self.settings.notes_max_lines),
                 user_prompt,
-                max_tokens=900,
+                max_tokens=self.settings.notes_max_tokens,
             )
         except Exception as e:  # noqa: BLE001
             log.warning("notes: completion for %s failed: %s", short(addr), e)

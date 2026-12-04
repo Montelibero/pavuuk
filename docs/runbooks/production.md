@@ -51,7 +51,7 @@ usage by user/model and egress counters: `curl -s 127.0.0.1:18768/stats | jq`.
 | `LIMIT_USD_PER_HOUR`, `_DAY`, `_WEEK` | per user: 10 / 100 / 500 |
 | `EXEC_MAX_CALLS`, `EXEC_MAX_USD` | per run: 40 calls, 3 USD |
 | `RUN_TIMEOUT`, `EGRESS_QUOTA_MB`, `TMPFS_MB`, `MAX_FILE_MB`, `TOPIC_DISK_QUOTA_MB` | sandbox resources: 1800 s, 2048, 512, 500, 2000 |
-| `NOTES_ENABLED`, `NOTES_MAX_LINES`, `NOTES_MAX_BYTES`, `NOTES_NEW_USER_MESSAGES`, `NOTES_NEW_USER_DAYS`, `NOTES_SLEEP_HOURS`, `NOTES_TOP_LINES` | per-user memory files `data/users/<addr>.md`: on, 40 lines / 4 KB, new user until 20 messages or 7 days (refresh every wake), then every 24 h, 5 facts in the task header |
+| `NOTES_ENABLED`, `NOTES_MAX_LINES`, `NOTES_MAX_BYTES`, `NOTES_NEW_USER_MESSAGES`, `NOTES_NEW_USER_DAYS`, `NOTES_SLEEP_HOURS`, `NOTES_TOP_LINES`, `NOTES_MAX_TOKENS`, `MAINTENANCE_EXTRA_BODY` | per-user memory files `data/users/<addr>.md`: on, 40 lines / 4 KB, new user until 20 messages or 7 days (refresh every wake), then every 24 h, 5 facts in the task header; 4000 tokens for the maintenance call (reasoning models think first); extra JSON fields for the request, e.g. `{"reasoning_effort":"low"}` if the router supports it |
 | `CONTEXT_MESSAGES`, `MAX_REPLY_CHARS`, `MAX_ATTACHMENT_BYTES`, `REPLY_PLAIN_TEXT` | context 10 messages; reply ≤ 4000 chars (server allows 40 000); inbound file ≤ 10 MB; `REPLY_PLAIN_TEXT=1` strips markdown (the console renders it since 2026-12-03) |
 | `LISTEN_ADMIN`, `PROXY_UDS` | set by compose; do not override |
 

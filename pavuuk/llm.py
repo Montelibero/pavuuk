@@ -54,6 +54,7 @@ class MaintenanceLLM:
             "max_tokens": max_tokens,
             "temperature": 0.2,
             "stream": True,
+            **dict(self.settings.maintenance_extra_body),  # provider knobs, e.g. disable thinking
         }
         parts: list[str] = []
         finish: str | None = None

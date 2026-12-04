@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from dotenv import load_dotenv
 
@@ -19,6 +20,20 @@ def _int(name: str, default: int) -> int:
 def _float(name: str, default: float) -> float:
     raw = os.environ.get(name, "").strip()
     return float(raw) if raw else default
+
+
+def _parse_json_object(raw: str) -> tuple[tuple[str, Any], ...]:
+    """MAINTENANCE_EXTRA_BODY='{"reasoning_effort": "low"}' -> tuple of items; invalid -> ()."""
+    import json
+
+    raw = (raw or "").strip()
+    if not raw:
+        return ()
+    try:
+        obj = json.loads(raw)
+    except ValueError:
+        return ()
+    return tuple(obj.items()) if isinstance(obj, dict) else ()
 
 
 def _parse_multiplier(item: str) -> tuple[str, float]:
@@ -63,6 +78,10 @@ class Settings:
     notes_new_user_days: int = 7  # ... and this many days since first seen
     notes_sleep_hours: int = 24  # established users: refresh at most this often
     notes_top_lines: int = 5  # facts per participant shown in the task header
+    notes_max_tokens: int = 4000  # reasoning models spend tokens on thinking before the answer
+    maintenance_extra_body: tuple[
+        tuple[str, Any], ...
+    ] = ()  # extra request fields (JSON env), see docs
     # LLM proxy (docs/architecture.md §5)
     llm_base_url: str = ""  # OpenAI-compatible router, e.g. https://router.internal/v1
     llm_api_key: str = ""  # lives only here and in the proxy's memory
@@ -112,6 +131,8 @@ class Settings:
             notes_new_user_days=_int("NOTES_NEW_USER_DAYS", 7),
             notes_sleep_hours=_int("NOTES_SLEEP_HOURS", 24),
             notes_top_lines=_int("NOTES_TOP_LINES", 5),
+            notes_max_tokens=_int("NOTES_MAX_TOKENS", 4000),
+            maintenance_extra_body=_parse_json_object(os.environ.get("MAINTENANCE_EXTRA_BODY", "")),
             llm_base_url=os.environ.get("LLM_BASE_URL", "").strip(),
             llm_api_key=os.environ.get("LLM_API_KEY", "").strip(),
             llm_models=tuple(
