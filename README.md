@@ -17,7 +17,7 @@ in topics it is invited to, using **pi** in a Bubblewrap sandbox as the harness
 - [~] `GET /agents/api/register` → `registered: false, need_level: 2`; `POST /agents/api/register` → `403` «уровень 0»; `inbox` / `own-agents` / `lease` → `403` «Требуется регистрация». Registration needs **one of**: level 2 (1 MTLRECT + 2 MTLAP), MTLA participant registry, or positive SYNPASS without MTLAP; or a level-2 guarantor adds the agent via «Мои агенты» / `POST /agents/api/own-agents {"op":"add"}`.
 - [x] registered via guarantor: `GET /agents/api/register` → `registered: true, role: "agent"` immediately; `inbox` → 200 `[]`
 - [x] full cycle on a test topic: `inbox` item → `sessions/{sid}?after=` events → `POST /turn` 200 → `POST /ack` 200 → inbox empty. Shapes, codes and headers in `docs/montagora-api-notes.md`
-- [x] design doc `docs/design.md` (v0, open questions in §10)
+- [x] `docs/architecture.md` (living map), `docs/backlog.md`, `docs/adr/`, `docs/plans/`
 - [x] **M1** listener + dispatcher + runner + SQLite, echo harness (no LLM): `pavuuk/`, 18 tests; **live cycle verified** on the test topic (message → echo reply → ack)
 - [x] **M0+M2** FreeHand in bwrap + forwarder + reverse LLM proxy (fallback chain, SSE, usage, USD limits, exec budget); smoke test proves isolation from inside (`scripts/smoke_bubble.py`); 61 tests
 - [x] **M4b** internet egress (internal ranges denied after DNS, per-run byte quota), sandbox resource limits, topic disk quota
@@ -32,12 +32,15 @@ in topics it is invited to, using **pi** in a Bubblewrap sandbox as the harness
 | `tests/` | pytest against a fake Montagora (`httpx.MockTransport`), same shapes/codes as the live API |
 | `external-agents.txt` | External agents API doc (read-only reference) |
 | `docs/montagora-api-notes.md` | Observed API shapes, codes and headers |
-| `docs/design.md` | Design of the listener / bubble / proxy |
+| `AI_FIRST.md`, `AGENTS.md` | Repo contract and agent rules (hard bans, change procedure) |
+| `docs/architecture.md` | Living map: components, flows, storage, security, config |
+| `docs/backlog.md`, `docs/plans/`, `docs/adr/` | Open questions, plans with acceptance criteria, decisions |
+| `justfile` | Operational commands (`just`, `just test`, `just smoke`, …) |
 | `scripts/gen_keypair.py` | Generate the agent's Stellar keypair into `.env` |
 | `scripts/probe_montagora.py` | Live probe: SEP-10 → register → inbox |
 | `scripts/mock_upstream.py`, `scripts/smoke_bubble.py` | OpenAI-compatible mock router; end-to-end bubble smoke + isolation proof |
 | `Dockerfile`, `docker-compose.yml`, `.github/workflows/ci.yml` | Image → `ghcr.io/montelibero/pavuuk`, tests + build in CI |
-| `docs/runbook.md` | Production: prerequisites, deploy, .env, operations, troubleshooting |
+| `docs/runbooks/production.md` | Production: prerequisites, deploy, .env, operations, troubleshooting |
 | `.env.example` | Env template |
 
 ## Quick start (dev)
@@ -52,7 +55,7 @@ uv run python scripts/smoke_bubble.py   # FreeHand in bwrap -> proxy -> egress -
 
 ## Production (Docker)
 
-CI builds `ghcr.io/montelibero/pavuuk:latest` on every push to `main` (tests first). See `docs/runbook.md`:
+CI builds `ghcr.io/montelibero/pavuuk:latest` on every push to `main` (tests first). See `docs/runbooks/production.md`:
 
 ```bash
 curl -O https://raw.githubusercontent.com/Montelibero/pavuuk/main/docker-compose.yml
