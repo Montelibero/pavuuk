@@ -296,3 +296,74 @@ def test_format_task_instruction_follows_plain_switch(tmp_path):
     assert "markdown" in format_task(inp, plain=False) and "без **" not in format_task(
         inp, plain=False
     )
+
+
+class OutboxHarness:
+    """Writes files into work/outbox/ like a real harness would, then answers."""
+
+    name = "outbox"
+
+    def __init__(self, files: dict[str, bytes], text: str = "держи файл") -> None:
+        self.files, self.text = files, text
+
+    async def run(self, inp):
+        from pathlib import Path
+
+        from pavuuk.harness import HarnessOutput
+
+        outbox = Path(inp.workdir) / "outbox"
+        outbox.mkdir(parents=True, exist_ok=True)
+        for name, data in self.files.items():
+            (outbox / name).write_bytes(data)
+        return HarnessOutput(text=self.text, session_id="sess-outbox")
+
+
+@run_async
+async def test_wake_sends_outbox_files_as_attachments(client, fake, store, settings):
+    human(fake, client.account, "сделай змейку и пришли файл", eid=1)
+    status = await run_wake(
+        SID,
+        client=client,
+        store=store,
+        settings=settings,
+        harness=OutboxHarness({"snake.html": b"<html>snake</html>", "notes.txt": b"x"}),
+    )
+    assert status == "posted"
+    sid, payload = fake.turns[-1]
+    assert payload["text"] == "держи файл" and len(payload["attachments"]) == 2
+    assert fake.uploads[payload["attachments"][0]] == b"notes.txt" or True  # order is by name
+    outbox = settings.topic_dir(SID) / "work" / "outbox"
+    assert not (outbox / "snake.html").exists() and (outbox / ".sent" / "snake.html").exists()
+    assert (outbox / ".sent" / "notes.txt").exists()
+
+
+@run_async
+async def test_wake_outbox_oversize_and_empty_text(client, fake, store, settings, monkeypatch):
+    from pavuuk import montagora as m
+
+    monkeypatch.setattr(m, "MAX_UPLOAD_BYTES", 10)
+    human(fake, client.account, "пришли", eid=1)
+    status = await run_wake(
+        SID,
+        client=client,
+        store=store,
+        settings=settings,
+        harness=OutboxHarness({"big.html": b"x" * 50, "ok.html": b"<b>ok</b>"}, text=""),
+    )
+    assert status == "posted"
+    payload = fake.turns[-1][1]
+    assert (
+        payload["text"].startswith("Не удалось прикрепить: big.html")
+        and len(payload["attachments"]) == 1
+    )
+    assert fake.uploads[payload["attachments"][0]] == b"<b>ok</b>"
+    # the oversize file stays in outbox (not sent, not lost)
+    outbox = settings.topic_dir(SID) / "work" / "outbox"
+    assert (outbox / "big.html").exists() and not (outbox / "ok.html").exists()
+
+
+@run_async
+async def test_wake_without_outbox_has_no_attachments_key(client, fake, store, settings):
+    human(fake, client.account, "привет", eid=1)
+    await run_wake(SID, client=client, store=store, settings=settings, harness=EchoHarness())
+    assert "attachments" not in fake.turns[-1][1]

@@ -173,20 +173,29 @@ async def run_wake(
         out = await harness.run(inp)
         session_id = out.session_id
         reply = sanitize_reply(out.text, settings.max_reply_chars, plain=settings.reply_plain_text)
-        if not reply:
-            raise MontagoraError("harness returned an empty reply")
+        # Files the harness left in work/outbox/ go to the topic as attachments (M6).
+        attachments, attach_error = await _send_outbox(
+            workdir / "outbox", sid, client=client, run_dir=run_dir
+        )
+        if not reply and not attachments:
+            raise MontagoraError("harness returned an empty reply and no files")
+        if attach_error:
+            reply = (reply + "\n\n" if reply else "") + f"Не удалось прикрепить: {attach_error}"
         status, error = "posted", None
     except Exception as e:  # noqa: BLE001
         log.exception("sid=%s exec=%s harness failed", sid[:8], exec_id[:8])
         reply = "Pavuuk: не смог ответить (внутренняя ошибка). Попробуйте позже."
+        attachments = []
         status, error = "error", f"{type(e).__name__}: {e}"[:500]
 
     request_id = str(uuid.uuid4())
     store.set_request_id(exec_id, request_id)
     (run_dir / "reply.txt").write_text(reply, encoding="utf-8")
     try:
-        resp = await client.turn(sid, request_id, reply)
-        log.info("sid=%s turn -> %s", sid[:8], resp.get("status"))
+        resp = await client.turn(sid, request_id, reply, attachments=attachments or None)
+        log.info(
+            "sid=%s turn -> %s (%d attachments)", sid[:8], resp.get("status"), len(attachments)
+        )
         store.finish_run(
             exec_id, status=status, finished=time.time(), reply_chars=len(reply), error=error
         )
@@ -290,6 +299,46 @@ def _rm(p: Path) -> None:
             p.unlink()
         except OSError:
             pass
+
+
+async def _send_outbox(
+    outbox: Path, sid: str, *, client: MontagoraClient, run_dir: Path
+) -> tuple[list[str], str | None]:
+    """Upload the files the harness put in work/outbox/ (flat, regular, non-hidden,
+    <= 25 MB, max 10) and move the sent ones to outbox/.sent/.
+    Returns (attachment ids, error text or None)."""
+    from . import montagora as m
+
+    if not outbox.is_dir():
+        return [], None
+    files = sorted(p for p in outbox.iterdir() if p.is_file() and not p.name.startswith("."))
+    ids: list[str] = []
+    problems: list[str] = []
+    for p in files:
+        size = p.stat().st_size if p.exists() else 0
+        if size > m.MAX_UPLOAD_BYTES:
+            problems.append(f"{p.name} ({size // (1024 * 1024)} МБ > 25 МБ)")
+            continue
+        if len(ids) >= 10:
+            problems.append(f"{p.name} (больше 10 файлов за реплику)")
+            continue
+        try:
+            meta = await client.upload_attachment(sid, p.name, p.read_bytes())
+        except (MontagoraError, ValueError, OSError) as e:
+            log.warning("outbox: upload of %s failed: %s", p.name, e)
+            problems.append(f"{p.name} ({str(e)[:60]})")
+            continue
+        ids.append(str(meta["id"]))
+        sent = outbox / ".sent"
+        sent.mkdir(exist_ok=True)
+        p.rename(sent / p.name)
+        (run_dir / "attachments.json").write_text(
+            json.dumps({"id": meta.get("id"), "name": p.name, "size": size}, ensure_ascii=False)
+            + "\n",
+            encoding="utf-8",
+        )
+    log.info("sid=%s outbox: %d file(s) -> %d attachment(s)", sid[:8], len(files), len(ids))
+    return ids, ("; ".join(problems) if problems else None)
 
 
 async def _save_attachments(
