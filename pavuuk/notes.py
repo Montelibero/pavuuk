@@ -17,17 +17,23 @@ import logging
 import re
 import time
 import uuid
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from .config import Settings
 from .store import Store
 
 log = logging.getLogger("pavuuk.notes")
 
-Complete = Callable[[str, str, int], Awaitable[str]]  # (system, user, max_tokens) -> text
+
+class Complete(Protocol):
+    """Signature of MaintenanceLLM.complete (keyword-only max_tokens); test fakes follow it."""
+
+    async def __call__(
+        self, system: str, user: str, *, max_tokens: int, purpose: str = "notes"
+    ) -> str: ...
+
 
 SYSTEM_PROMPT = """Ты ведёшь короткие заметки о участнике чатов для агента-помощника Павуука. На входе: текущие заметки и новые реплики этого человека. Верни ОБНОВЛЁННЫЕ заметки.
 
@@ -196,7 +202,9 @@ class NoteExtractor:
         log.info("notes: %s mode=%s messages=%d", short(addr), mode, len(msgs))
         try:
             text = await self.complete(
-                SYSTEM_PROMPT.format(max_lines=self.settings.notes_max_lines), user_prompt, 900
+                SYSTEM_PROMPT.format(max_lines=self.settings.notes_max_lines),
+                user_prompt,
+                max_tokens=900,
             )
         except Exception as e:  # noqa: BLE001
             log.warning("notes: completion for %s failed: %s", short(addr), e)

@@ -267,3 +267,47 @@ def test_sandbox_mounts_notes_only_for_present_participants(tmp_path):
     )
     task = format_task(inp)
     assert f"- Вася (GDLT…AYXI): - [2026-12-04] а · полный файл: /users/{ME}.md" in task
+
+
+@run_async
+async def test_extractor_calls_the_real_maintenance_llm_signature(tmp_path, monkeypatch):
+    """The extractor must match MaintenanceLLM.complete's keyword-only signature (a positional call
+    broke notes on prod once)."""
+    import httpx
+
+    from pavuuk.llm import MaintenanceLLM
+    from pavuuk.proxy import TokenMinter
+
+    seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": "- [2026-12-04] факт"}}]}
+        )
+
+    settings = Settings(
+        montagora_host="x",
+        stellar_secret="s",
+        data_dir=tmp_path,
+        llm_models=("m",),
+        proxy_uds=str(tmp_path / "p.sock"),
+    )
+    llm = MaintenanceLLM(settings, TokenMinter(b"k" * 32), settings.proxy_uds)
+    await llm._http.aclose()
+    llm._http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    s = Store(tmp_path / "db.sqlite")
+    me = "GME"
+    t0 = time.time() - 60
+    s.user_seen(me, "Вася", t0)
+    _history(tmp_path, "s1", me, ["привет"], t0)
+    s.mark_event(1, "s1", "console/userMessage", me, "human", t0)
+    ex = NoteExtractor(settings, s, llm.complete)
+    assert await ex.update(me, "Вася") is True
+    assert seen and seen[0]["max_tokens"] == 900 and seen[0]["model"] == "m"
+    assert (
+        seen[0]["messages"][0]["role"] == "system" and "Вася" in seen[0]["messages"][1]["content"]
+    )
+    assert "- [2026-12-04] факт" in read_notes(settings, me)
+    await llm._http.aclose()
+    s.close()

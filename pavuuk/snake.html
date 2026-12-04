@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Змейка</title>
+<style>
+  :root { --bg:#0f1220; --panel:#1a1f36; --accent:#4ade80; --dim:#8b93b0; }
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html,body { height:100%; }
+  body {
+    background:var(--bg); color:#e8ebf5;
+    font-family:"Segoe UI",system-ui,Arial,sans-serif;
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    gap:12px; padding:12px; touch-action:none; user-select:none;
+  }
+  h1 { font-size:20px; letter-spacing:2px; color:var(--accent); }
+  #hud { display:flex; gap:24px; font-size:15px; color:var(--dim); }
+  #hud b { color:#e8ebf5; font-variant-numeric:tabular-nums; }
+  #wrap { position:relative; }
+  canvas {
+    background:var(--panel); border-radius:10px;
+    box-shadow:0 0 0 3px #2a3158, 0 12px 40px rgba(0,0,0,.5);
+    display:block; max-width:96vw; max-height:70vh;
+  }
+  #overlay {
+    position:absolute; inset:0; border-radius:10px;
+    background:rgba(10,12,24,.78); display:flex; flex-direction:column;
+    align-items:center; justify-content:center; gap:14px; text-align:center;
+    padding:16px;
+  }
+  #overlay.hidden { display:none; }
+  #overlay .big { font-size:26px; color:var(--accent); }
+  #overlay .sub { color:var(--dim); font-size:14px; line-height:1.6; }
+  button {
+    background:var(--accent); color:#08120a; border:none; border-radius:8px;
+    padding:10px 26px; font-size:16px; font-weight:700; cursor:pointer;
+  }
+  button:active { transform:scale(.96); }
+  #help { color:var(--dim); font-size:13px; text-align:center; line-height:1.6; }
+</style>
+</head>
+<body>
+  <h1>ЗМЕЙКА</h1>
+  <div id="hud">
+    <span>Счёт: <b id="score">0</b></span>
+    <span>Рекорд: <b id="best">0</b></span>
+  </div>
+  <div id="wrap">
+    <canvas id="game" width="420" height="420"></canvas>
+    <div id="overlay">
+      <div class="big" id="ovTitle">Змейка</div>
+      <div class="sub" id="ovText">Стрелки или WASD — движение<br>На телефоне — свайпы<br>Пробел — пауза</div>
+      <button id="ovBtn">Играть</button>
+    </div>
+  </div>
+  <div id="help">Съешь как можно больше, не врезаясь в стены и в себя</div>
+<script>
+(function () {
+  "use strict";
+  const canvas = document.getElementById("game");
+  const ctx = canvas.getContext("2d");
+  const GRID = 21;                 // клеток по стороне
+  const cell = canvas.width / GRID;
+  const scoreEl = document.getElementById("score");
+  const bestEl = document.getElementById("best");
+  const overlay = document.getElementById("overlay");
+  const ovTitle = document.getElementById("ovTitle");
+  const ovText = document.getElementById("ovText");
+  const ovBtn = document.getElementById("ovBtn");
+
+  let snake, dir, queue, food, score, best, alive, paused, timer, speed;
+  best = Number(localStorage.getItem("snakeBest") || 0);
+  bestEl.textContent = best;
+
+  function reset() {
+    const mid = Math.floor(GRID / 2);
+    snake = [{x: mid, y: mid}, {x: mid - 1, y: mid}, {x: mid - 2, y: mid}];
+    dir = {x: 1, y: 0};
+    queue = [];
+    score = 0; speed = 140; alive = true; paused = false;
+    scoreEl.textContent = "0";
+    placeFood();
+    overlay.classList.add("hidden");
+    clearInterval(timer);
+    timer = setInterval(tick, speed);
+    draw();
+  }
+
+  function placeFood() {
+    do {
+      food = {x: Math.floor(Math.random() * GRID), y: Math.floor(Math.random() * GRID)};
+    } while (snake.some(s => s.x === food.x && s.y === food.y));
+  }
+
+  function tick() {
+    if (!alive || paused) return;
+    if (queue.length) dir = queue.shift();
+    const head = {x: snake[0].x + dir.x, y: snake[0].y + dir.y};
+
+    // стены
+    if (head.x < 0 || head.y < 0 || head.x >= GRID || head.y >= GRID) return gameOver();
+    // своё тело (хвост уйдёт, если не едим — поэтому проверяем без последней клетки)
+    if (snake.some((s, i) => i < snake.length - 1 && s.x === head.x && s.y === head.y)) return gameOver();
+
+    snake.unshift(head);
+    if (head.x === food.x && head.y === food.y) {
+      score++;
+      scoreEl.textContent = score;
+      if (score > best) { best = score; bestEl.textContent = best; localStorage.setItem("snakeBest", best); }
+      if (score % 4 === 0 && speed > 60) { speed -= 10; clearInterval(timer); timer = setInterval(tick, speed); }
+      placeFood();
+    } else {
+      snake.pop();
+    }
+    draw();
+  }
+
+  function gameOver() {
+    alive = false;
+    clearInterval(timer);
+    ovTitle.textContent = "Игра окончена";
+    ovText.innerHTML = "Счёт: " + score + "<br>Рекорд: " + best;
+    ovBtn.textContent = "Ещё раз";
+    overlay.classList.remove("hidden");
+  }
+
+  function roundRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function draw() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    // шахматный фон
+    for (let y = 0; y < GRID; y++) {
+      for (let x = 0; x < GRID; x++) {
+        ctx.fillStyle = (x + y) % 2 ? "#1e2440" : "#1a1f36";
+        ctx.fillRect(x * cell, y * cell, cell, cell);
+      }
+    }
+
+    // еда
+    ctx.fillStyle = "#f87171";
+    ctx.beginPath();
+    ctx.arc(food.x * cell + cell / 2, food.y * cell + cell / 2, cell * 0.36, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "rgba(255,255,255,.7)";
+    ctx.beginPath();
+    ctx.arc(food.x * cell + cell * 0.38, food.y * cell + cell * 0.36, cell * 0.08, 0, Math.PI * 2);
+    ctx.fill();
+
+    // змейка
+    snake.forEach((s, i) => {
+      const t = i / snake.length;
+      ctx.fillStyle = i === 0 ? "#4ade80" : "rgb(" + Math.round(74 - 40 * t) + "," + Math.round(222 - 90 * t) + "," + Math.round(128 - 50 * t) + ")";
+      roundRect(s.x * cell + 1.5, s.y * cell + 1.5, cell - 3, cell - 3, 4);
+      ctx.fill();
+    });
+
+    // глаза на голове
+    const h = snake[0];
+    ctx.fillStyle = "#0b1220";
+    const ex = h.x * cell + cell / 2 + dir.x * cell * 0.18;
+    const ey = h.y * cell + cell / 2 + dir.y * cell * 0.18;
+    const off = dir.x !== 0 ? cell * 0.14 : cell * 0.18;
+    const ojx = dir.y !== 0 ? cell * 0.18 : cell * 0.14;
+    ctx.beginPath(); ctx.arc(ex - (dir.x !== 0 ? 0 : off), ey - (dir.y !== 0 ? 0 : ojx), cell * 0.09, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(ex + (dir.x !== 0 ? 0 : off), ey + (dir.y !== 0 ? 0 : ojx), cell * 0.09, 0, Math.PI * 2); ctx.fill();
+  }
+
+  function setDir(x, y) {
+    if (!alive) return;
+    const last = queue.length ? queue[queue.length - 1] : dir;
+    if (last.x === -x && last.y === -y) return; // разворот на 180 запрещён
+    if (last.x === x && last.y === y) return;   // не дублируем
+    if (queue.length < 3) queue.push({x: x, y: y});
+  }
+
+  function togglePause() {
+    if (!alive) return;
+    paused = !paused;
+    ovTitle.textContent = "Пауза";
+    ovText.innerHTML = "Нажми «Продолжить» или пробел";
+    ovBtn.textContent = "Продолжить";
+    overlay.classList.toggle("hidden", !paused);
+  }
+
+  document.addEventListener("keydown", function (e) {
+    const k = e.key;
+    if (k === "ArrowUp" || k === "w" || k === "W" || k === "ц" || k === "Ц") { setDir(0, -1); e.preventDefault(); }
+    else if (k === "ArrowDown" || k === "s" || k === "S" || k === "ы" || k === "Ы") { setDir(0, 1); e.preventDefault(); }
+    else if (k === "ArrowLeft" || k === "a" || k === "A" || k === "ф" || k === "Ф") { setDir(-1, 0); e.preventDefault(); }
+    else if (k === "ArrowRight" || k === "d" || k === "D" || k === "в" || k === "В") { setDir(1, 0); e.preventDefault(); }
+    else if (k === " ") {
+      e.preventDefault();
+      if (!alive) reset(); else togglePause();
+    }
+  });
+
+  // свайпы
+  let tx = 0, ty = 0;
+  canvas.addEventListener("touchstart", function (e) {
+    tx = e.touches[0].clientX; ty = e.touches[0].clientY;
+  }, {passive: true});
+  canvas.addEventListener("touchend", function (e) {
+    const dx = e.changedTouches[0].clientX - tx;
+    const dy = e.changedTouches[0].clientY - ty;
+    if (Math.abs(dx) < 20 && Math.abs(dy) < 20) return;
+    if (Math.abs(dx) > Math.abs(dy)) setDir(dx > 0 ? 1 : -1, 0);
+    else setDir(0, dy > 0 ? 1 : -1);
+  }, {passive: true});
+
+  ovBtn.addEventListener("click", function () {
+    if (alive && paused) togglePause(); else reset();
+  });
+
+  // стартовый кадр без запуска
+  snake = [{x: 10, y: 10}, {x: 9, y: 10}, {x: 8, y: 10}];
+  dir = {x: 1, y: 0}; queue = [];
+  food = {x: 14, y: 10}; score = 0; alive = false; paused = false;
+  draw();
+})();
+</script>
+</body>
+</html>
