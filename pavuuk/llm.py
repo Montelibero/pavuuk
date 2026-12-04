@@ -51,11 +51,12 @@ class MaintenanceLLM:
         body = {
             "model": model,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-            "max_tokens": max_tokens,
             "temperature": 0.2,
             "stream": True,
             **dict(self.settings.maintenance_extra_body),  # provider knobs, e.g. disable thinking
         }
+        if max_tokens > 0:  # 0 = let the model decide how long to think
+            body["max_tokens"] = max_tokens
         parts: list[str] = []
         finish: str | None = None
         reasoning_chars = 0

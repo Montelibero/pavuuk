@@ -164,7 +164,7 @@ Docker `cpus: 2`, `mem_limit: 4g`. Доказано smoke-тестом изну�
 - **5.7 Maintenance-запросы**: `pavuuk/llm.py` `MaintenanceLLM.complete(system, user, max_tokens)` — один вызов
   chat/completions через прокси по UDS с **системным** токеном (`user=system`, уникальный `exec`), без инструментов,
   потоково (непотоковый путь роутера отдаёт пустой `content`), temperature 0.2, `max_tokens` = `NOTES_MAX_TOKENS`
-  (4000: reasoning-модель сначала думает), + `MAINTENANCE_EXTRA_BODY` (JSON, провайдерные ручки вроде отключения
+  (16000 — щедрый потолок против «вечной думки», 0 = без лимита), + `MAINTENANCE_EXTRA_BODY` (JSON, провайдерные ручки вроде отключения
   thinking); пустой ответ — `MaintenanceError` с диагностикой (`finish_reason`, `reasoning_chars`). Использует `pavuuk/notes.py` (M7); в `/stats`
   считаются отдельно (`user=system`).
 

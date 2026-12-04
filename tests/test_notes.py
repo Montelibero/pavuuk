@@ -364,3 +364,32 @@ async def test_maintenance_llm_reports_empty_stream_details(tmp_path):
             and "model=m" in str(e)
         )
     await llm._http.aclose()
+
+
+@run_async
+async def test_maintenance_llm_zero_max_tokens_means_no_cap(tmp_path):
+    import httpx
+
+    from pavuuk.llm import MaintenanceLLM
+    from pavuuk.proxy import TokenMinter
+
+    seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        chunk = {"choices": [{"delta": {"content": "- [2026-12-04] ok"}, "finish_reason": "stop"}]}
+        return httpx.Response(
+            200, content=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode()
+        )
+
+    settings = Settings(
+        montagora_host="x", stellar_secret="s", data_dir=tmp_path, llm_models=("m",)
+    )
+    llm = MaintenanceLLM(settings, TokenMinter(b"k" * 32), str(tmp_path / "p.sock"))
+    await llm._http.aclose()
+    llm._http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    assert await llm.complete("s", "u", max_tokens=0) == "- [2026-12-04] ok"
+    assert "max_tokens" not in seen[0]
+    await llm.complete("s", "u", max_tokens=5)
+    assert seen[1]["max_tokens"] == 5
+    await llm._http.aclose()

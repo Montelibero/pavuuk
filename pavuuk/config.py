@@ -78,7 +78,9 @@ class Settings:
     notes_new_user_days: int = 7  # ... and this many days since first seen
     notes_sleep_hours: int = 24  # established users: refresh at most this often
     notes_top_lines: int = 5  # facts per participant shown in the task header
-    notes_max_tokens: int = 4000  # reasoning models spend tokens on thinking before the answer
+    notes_max_tokens: int = (
+        16000  # generous: reasoning models think first; 0 = no limit on the maintenance call
+    )
     maintenance_extra_body: tuple[
         tuple[str, Any], ...
     ] = ()  # extra request fields (JSON env), see docs
@@ -131,7 +133,7 @@ class Settings:
             notes_new_user_days=_int("NOTES_NEW_USER_DAYS", 7),
             notes_sleep_hours=_int("NOTES_SLEEP_HOURS", 24),
             notes_top_lines=_int("NOTES_TOP_LINES", 5),
-            notes_max_tokens=_int("NOTES_MAX_TOKENS", 4000),
+            notes_max_tokens=_int("NOTES_MAX_TOKENS", 16000),
             maintenance_extra_body=_parse_json_object(os.environ.get("MAINTENANCE_EXTRA_BODY", "")),
             llm_base_url=os.environ.get("LLM_BASE_URL", "").strip(),
             llm_api_key=os.environ.get("LLM_API_KEY", "").strip(),
