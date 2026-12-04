@@ -42,6 +42,7 @@ class Settings:
     log_level: str = "INFO"
     # reply shaping and context
     max_reply_chars: int = 4000
+    reply_plain_text: bool = True  # strip markdown: the console renders replies as plain text
     max_attachment_bytes: int = 10 * 1024 * 1024
     context_messages: int = (
         10  # last N messages of a topic in the context; full history stays on disk
@@ -85,6 +86,8 @@ class Settings:
             harness=os.environ.get("PAVUUK_HARNESS", "echo"),
             log_level=os.environ.get("LOG_LEVEL", "INFO"),
             max_reply_chars=_int("MAX_REPLY_CHARS", 4000),
+            reply_plain_text=os.environ.get("REPLY_PLAIN_TEXT", "1").strip()
+            not in ("0", "false", "no"),
             max_attachment_bytes=_int("MAX_ATTACHMENT_BYTES", 10 * 1024 * 1024),
             context_messages=_int("CONTEXT_MESSAGES", 10),
             run_timeout=_float("RUN_TIMEOUT", 1800.0),

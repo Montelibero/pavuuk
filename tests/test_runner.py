@@ -259,3 +259,21 @@ async def test_history_backfills_when_cursor_predates_history_file(client, fake,
 
 def store_replay(it):
     return list(it)
+
+
+def test_plainify_strips_markdown_for_the_console():
+    from pavuuk.harness import plainify
+
+    src = (
+        "# Заголовок\n**Жирный** и __подчёрк__, ~~зачёрк~~.\n"
+        "```python\nprint('x')\n```\n`inline` и [ссылка](https://x.y) и ![img](https://i.p/1.png)\n"
+        "* пункт\n+ ещё\n1. первый\n"
+    )
+    out = plainify(src)
+    assert "**" not in out and "##" not in out and "```" not in out and "`" not in out
+    assert "~~" not in out and "__" not in out and "![" not in out
+    assert "print('x')" in out and "- пункт" in out and "- ещё" in out and "1. первый" in out
+    assert "ссылка (https://x.y)" in out and "https://i.p/1.png" in out
+    # sanitize: plain by default, and the switch keeps markdown when asked
+    assert sanitize_reply("**x**", 100) == "x"
+    assert sanitize_reply("**x**", 100, plain=False) == "**x**"

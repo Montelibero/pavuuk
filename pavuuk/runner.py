@@ -170,7 +170,7 @@ async def run_wake(
     try:
         out = await harness.run(inp)
         session_id = out.session_id
-        reply = sanitize_reply(out.text, settings.max_reply_chars)
+        reply = sanitize_reply(out.text, settings.max_reply_chars, plain=settings.reply_plain_text)
         if not reply:
             raise MontagoraError("harness returned an empty reply")
         status, error = "posted", None
