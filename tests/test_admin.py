@@ -104,3 +104,37 @@ def test_render_html(tmp_path):
     assert "Вася" in page and "Тест" in page and "/stats" in page and "<table>" in page
     assert "&lt;" not in page[:200]  # head not escaped
     s.close()
+
+
+def test_build_info_from_env_and_in_stats_and_footer(tmp_path, monkeypatch):
+    from pavuuk import build_info
+
+    monkeypatch.setenv("PAVUUK_VERSION", "main")
+    monkeypatch.setenv("PAVUUK_COMMIT", "5363563b38330c3c5c48dbb5a63df64fbe4f99a4")
+    monkeypatch.setenv("PAVUUK_BUILD_DATE", "2026-12-03T20:00:00Z")
+    assert build_info()["version"] == "main"
+    s, settings = _filled(tmp_path)
+    st = build_stats(
+        s,
+        settings,
+        account="GACC",
+        logged_in=True,
+        harness="freehand",
+        active_wakes=0,
+        listener={},
+        egress=None,
+        started_at=time.time(),
+        build=build_info(),
+    )
+    assert st["build"]["commit"].startswith("5363563") and st["version"] == "main"
+    page = render_html(st)
+    assert (
+        "vmain" in page
+        and "commit/5363563b38330c3c5c48dbb5a63df64fbe4f99a4" in page
+        and "2026-12-03T20:00:00Z" in page
+    )
+    # without CI args: dev/unknown
+    for k in ("PAVUUK_VERSION", "PAVUUK_COMMIT", "PAVUUK_BUILD_DATE"):
+        monkeypatch.delenv(k)
+    assert build_info() == {"version": "0.1.0", "commit": "unknown", "date": "unknown"}
+    s.close()

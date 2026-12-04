@@ -16,7 +16,7 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 
-from . import __version__
+from . import build_info
 from .admin import build_stats, render_html
 from .config import Settings
 from .dispatcher import Dispatcher
@@ -119,9 +119,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.egress = egress
             app.state.listener = state
             app.state.started_at = time.time()
+            b = build_info()
             log.info(
-                "pavuuk %s up: account=%s host=%s harness=%s data=%s",
-                __version__,
+                "pavuuk %s (%s, %s) up: account=%s host=%s harness=%s data=%s",
+                b["version"],
+                b["commit"][:12],
+                b["date"],
                 client.account,
                 settings.montagora_host,
                 harness.name,
@@ -143,13 +146,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     await upstream.aclose()
         store.close()
 
-    app = FastAPI(title="pavuuk", version=__version__, lifespan=lifespan)
+    app = FastAPI(title="pavuuk", version=build_info()["version"], lifespan=lifespan)
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
         return {
             "status": "ok",
-            "version": __version__,
+            "build": build_info(),
             "account": app.state.client.account,
             "harness": settings.harness,
             "proxy": str(uds) if uds else None,
@@ -170,6 +173,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             listener=li.as_dict(),
             egress=eg.counters.as_dict() if eg else None,
             started_at=app.state.started_at,
+            build=build_info(),
             user=user,
             hours=hours,
         )

@@ -58,6 +58,8 @@ usage by user/model and egress counters: `curl -s 127.0.0.1:18768/stats | jq`.
 
 - **Upgrade**: `docker compose pull && docker compose up -d` (state stays in `./data`). Pin a tag in compose if
   you do not want `latest`.
+- **Version**: `curl -s 127.0.0.1:18768/health` → `build: {version, commit, date}`; the same is in the admin page
+  footer and `/stats`. CI bakes them in as build args (`VCS_REF`, `VERSION`, `BUILD_DATE`).
 - **Backup**: stop, copy `data/` and `.env`. The SQLite db is WAL — copy the whole dir, not just `pavuuk.db`.
 - **Logs**: `docker compose logs --since 1h pavuuk`. Per-run artifacts: `data/topics/<sid>/runs/<exec>/`
   (`task.md`, `stdout.jsonl`, `stderr.log`, `reply.txt`, `bwrap.argv`).

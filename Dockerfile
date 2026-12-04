@@ -2,6 +2,17 @@
 # Runtime image; the agent runs as the unprivileged user `pavuuk` (uid 1000).
 FROM python:3.14-slim-bookworm
 
+# Baked in by CI (build-args): git sha, version tag, build date; read at runtime by /health, /stats, admin footer.
+ARG VCS_REF=unknown
+ARG VERSION=dev
+ARG BUILD_DATE=unknown
+LABEL org.opencontainers.image.revision=$VCS_REF \
+      org.opencontainers.image.version=$VERSION \
+      org.opencontainers.image.created=$BUILD_DATE
+ENV PAVUUK_VERSION=$VERSION \
+    PAVUUK_COMMIT=$VCS_REF \
+    PAVUUK_BUILD_DATE=$BUILD_DATE
+
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     UV_PYTHON_DOWNLOADS=never \

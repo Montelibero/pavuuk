@@ -32,10 +32,12 @@ def build_stats(
     listener: dict[str, Any],
     egress: dict[str, Any] | None,
     started_at: float,
+    build: dict[str, str] | None = None,
     user: str | None = None,
     hours: float | None = None,
 ) -> dict[str, Any]:
     now = time.time()
+    build = build or {"version": "dev", "commit": "unknown", "date": "unknown"}
     since = now - hours * 3600 if hours else None
     since_day = now - 86400
     since_week = now - 7 * 86400
@@ -79,7 +81,8 @@ def build_stats(
         "account": account,
         "logged_in": logged_in,
         "harness": harness,
-        "version": "0.1.0",
+        "build": build,
+        "version": build["version"],
         "uptime_s": round(now - started_at, 1),
         "now": now,
         "active_wakes": active_wakes,
@@ -152,7 +155,7 @@ def render_html(st: dict[str, Any]) -> str:
         "<!doctype html><html lang='ru'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
         "<meta http-equiv='refresh' content='30'><title>pavuuk · admin</title>"
         f"<style>{_CSS}</style></head><body>",
-        f"<h1>pavuuk · <span class='sub'>{_e(st['account'])}</span></h1>",
+        f"<h1>pavuuk <span class='sub'>v{_e(st['build']['version'])}</span> · <span class='sub'>{_e(st['account'])}</span></h1>",
         f"<div class='sub'>harness {_e(st['harness'])} · up {int(st['uptime_s'] // 60)} min · "
         f"logged in: <span class='{'ok' if st['logged_in'] else 'bad'}'>{st['logged_in']}</span> · "
         f"active wakes: {st['active_wakes']} · last poll: {_e(_fmt_ts(li.get('last_poll_at')))} · "
@@ -272,5 +275,23 @@ def render_html(st: dict[str, Any]) -> str:
                 f"<tr><td class='sub'>{_e(x.get('ts'))}</td><td class='{('bad' if x.get('status') == 'denied' else '')}'>{_e(x.get('status'))}</td><td class='mono'>{_e(x.get('host'))}:{_e(x.get('port'))}</td><td class='sub'>{_e(x.get('detail'))}</td></tr>"
             )
         out.append("</table>")
+    out.append(_footer(st["build"]))
     out.append("</body></html>")
     return "".join(out)
+
+
+REPO_URL = "https://github.com/Montelibero/pavuuk"
+
+
+def _footer(b: dict[str, str]) -> str:
+    commit = (b or {}).get("commit") or "unknown"
+    short = commit[:12]
+    if commit == "unknown":
+        link = _e(short)
+    else:
+        link = f"<a href='{REPO_URL}/commit/{_e(commit)}'>{_e(short)}</a>"
+    return (
+        f"<div class='sub' style='margin-top:24px'>pavuuk v{_e(b.get('version'))} · commit {link} · "
+        f"собрано {_e(b.get('date'))} · <a href='{REPO_URL}'>{REPO_URL}</a> · "
+        f"<a href='/stats'>JSON</a></div>"
+    )
