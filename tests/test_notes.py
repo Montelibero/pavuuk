@@ -393,3 +393,26 @@ async def test_maintenance_llm_zero_max_tokens_means_no_cap(tmp_path):
     await llm.complete("s", "u", max_tokens=5)
     assert seen[1]["max_tokens"] == 5
     await llm._http.aclose()
+
+
+def test_participants_block_explains_notes_and_privacy(tmp_path):
+    from pavuuk.notes import Participant
+
+    inp = HarnessInput(
+        sid="s",
+        title="T",
+        user=ME,
+        exec_id="e",
+        messages=[Message(1, ME, "Вася", "human", "привет", None, True)],
+        attachments=[],
+        workdir=tmp_path,
+        run_dir=tmp_path,
+        participants=[
+            Participant(
+                addr=ME, name="Вася", top=["- [2026-12-04] а"], notes_file=tmp_path / "u.md"
+            )
+        ],
+    )
+    task = format_task(inp)
+    assert "заметки самого Павуука" in task and "Монтагора их не ведёт" in task
+    assert "не рассказывай факты одного участника другим участникам" in task
