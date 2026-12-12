@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -10,6 +11,9 @@ from typing import Any, Protocol
 from .notes import Participant
 
 _MENTION = re.compile(r"(?<![\w@])@(?=\w)")
+# The console ignores these when it looks for @-mentions (since 2026-12-10), so a zero-width
+# character after `@` no longer breaks a mention. Keep in sync with docs/montagora-api-notes.md.
+_INVISIBLE = re.compile("[\u00ad\u200b-\u200f\u2060-\u2064\ufeff]")
 _FENCE = re.compile(r"^\s*(```|~~~)[^\n]*$", re.M)
 _HEADING = re.compile(r"^\s{0,3}#{1,6}\s+", re.M)
 _IMAGE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)\)")
@@ -55,6 +59,15 @@ class Message:
     addressed: bool  # our account is in `to`
 
 
+@dataclass(frozen=True)
+class Callee:
+    """A topic participant we may call: the console's `addressing.participants[]` entry."""
+
+    name: str
+    kind: str  # human | agent
+    mention: str  # exact spelling that calls them, with the leading @
+
+
 @dataclass
 class HarnessInput:
     sid: str
@@ -74,6 +87,10 @@ class HarnessInput:
     participants: list[Participant] = field(
         default_factory=list
     )  # humans in context + our notes on them
+    callees: list[Callee] = field(
+        default_factory=list
+    )  # whom the reply may call by @-mention (empty = every mention is muted)
+    call_rule: str | None = None  # the console's own instruction on calling (addressing.rule)
 
 
 @dataclass
@@ -118,15 +135,29 @@ class EchoHarness:
         return HarnessOutput(text="\n".join(lines), meta={"duration_ms": 0})
 
 
-def sanitize_reply(text: str, max_chars: int, *, plain: bool = False) -> str:
-    """Make the reply safe to post: no live @-mentions (they wake console agents), bounded
-    length; `plain=True` also strips markdown (fallback mode, REPLY_PLAIN_TEXT=1)."""
+def sanitize_reply(
+    text: str, max_chars: int, *, plain: bool = False, live: Iterable[str] = ()
+) -> str:
+    """Make the reply safe to post: no unintended @-mentions (they wake console agents), bounded
+    length; `plain=True` also strips markdown (fallback mode, REPLY_PLAIN_TEXT=1).
+
+    A mention is muted by dropping its `@`: the console calls nobody by a bare name. `live` are
+    the exact spellings (`@name`) that stay as written — the topic participants the console
+    listed in `addressing`; matching mirrors the console's (case-insensitive, whole name)."""
     text = (text or "").strip()
     if not text:
         return text
     if plain:
         text = plainify(text)
-    text = _MENTION.sub("@\u200b", text)
+    text = _INVISIBLE.sub("", text)
+    keep: set[int] = set()
+    for mention in live:
+        name = mention.removeprefix("@")
+        if not name:
+            continue
+        pattern = r"(?<![\w@])@" + re.escape(name) + r"(?!\w)"
+        keep.update(m.start() for m in re.finditer(pattern, text, re.IGNORECASE))
+    text = _MENTION.sub(lambda m: "@" if m.start() in keep else "", text)
     if len(text) > max_chars:
         text = text[: max_chars - 1].rstrip() + "…"
     return text
@@ -169,6 +200,13 @@ def format_task(inp: HarnessInput, *, plain: bool = False) -> str:
             facts = "; ".join(p.top) if p.top else "заметок пока нет"
             where = f" · полный файл: /users/{p.addr}.md" if p.notes_file else ""
             out.append(f"- {p.name} ({p.addr[:4]}…{p.addr[-4:]}): {facts}{where}")
+    if inp.callees:
+        out.extend(["", "## Как позвать участника (правило Монтагоры):"])
+        if inp.call_rule:
+            out.append(inp.call_rule)
+        for c in inp.callees:
+            out.append(f"- {c.name} ({c.kind}): {c.mention}")
+        out.append("У обращений к тем, кого нет в этом списке, навес уберёт @.")
     out.append("")
     out.append("## Реплики:")
     for m in inp.messages:

@@ -61,9 +61,9 @@ async def test_wake_posts_reply_and_acks(client, fake, store, settings):
 
 @run_async
 async def test_wake_with_only_agent_messages_acks_without_turn(client, fake, store, settings):
-    fake.add_message(
-        SID, text="бот тоже пишет", author="GBSRUOTHER", kind="agent", to=[client.account], eid=7
-    )
+    # An agent's message that is not addressed to us starts nothing (one that is — see
+    # test_agent_is_answered_at_once_but_not_more_often_than_the_pause).
+    fake.add_message(SID, text="бот тоже пишет", author="GBSRUOTHER", kind="agent", to=[], eid=7)
     status = await run_wake(
         SID, client=client, store=store, settings=settings, harness=EchoHarness()
     )
@@ -157,9 +157,211 @@ async def test_wake_turn_permanent_failure_is_recorded_and_acked(client, fake, s
 
 
 def test_sanitize_reply_breaks_mentions_and_truncates():
-    assert sanitize_reply("@Эхо сделай x@y.com @ kiro", 100) == "@\u200bЭхо сделай x@y.com @ kiro"
+    # A muted mention loses its `@` (a bare name calls nobody). The zero-width break used before
+    # stopped working when the console began to ignore invisible characters (2026-12-10).
+    assert sanitize_reply("@Эхо сделай x@y.com @ kiro", 100) == "Эхо сделай x@y.com @ kiro"
+    assert sanitize_reply("@\u200bЭхо и @\u2060все", 100) == "Эхо и все"
     assert sanitize_reply("a" * 50, 10) == "a" * 9 + "…"
     assert sanitize_reply("  \n ", 10) == ""
+
+
+def test_sanitize_reply_keeps_only_listed_mentions_live():
+    live = ["@distill", "@Artem Kanarev"]
+    assert (
+        sanitize_reply("@Distill, глянь. @Эхо и @все — нет; @distillery тоже.", 200, live=live)
+        == "@Distill, глянь. Эхо и все — нет; distillery тоже."
+    )
+    assert sanitize_reply("спасибо, @Artem Kanarev!", 200, live=live) == "спасибо, @Artem Kanarev!"
+    # an invisible character cannot smuggle a call past the list, nor break a listed one
+    assert sanitize_reply("@\u200bЭхо @\u200bdistill", 200, live=live) == "Эхо @distill"
+    assert sanitize_reply("@distill", 200, live=["@", "", "distill"]) == "@distill"
+
+
+class SayHarness:
+    """Answers with a fixed text."""
+
+    name = "say"
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    async def run(self, inp):
+        from pavuuk.harness import HarnessOutput
+
+        return HarnessOutput(text=self.text)
+
+
+def task_of(store, settings) -> str:
+    run = store.recent_runs()[0]
+    return (settings.topic_dir(SID) / "runs" / run["exec_id"] / "task.md").read_text()
+
+
+ADDRESSING = {
+    "rule": "текст правила консоли",
+    "participants": [
+        {"name": "Дистилл", "kind": "agent", "mention": "@distill"},
+        {"name": "Artem\nKanarev", "kind": "human", "mention": "@Artem Kanarev"},
+        {"name": "без обращения", "kind": "agent", "mention": "distill"},
+        "мусор",
+    ],
+}
+
+
+@run_async
+async def test_mentions_are_muted_when_the_console_lists_nobody(client, fake, store, settings):
+    human(fake, client.account, "позови Дистилла", eid=1)
+    await run_wake(
+        SID, client=client, store=store, settings=settings, harness=SayHarness("@distill, глянь")
+    )
+    assert fake.turns[-1][1]["text"] == "distill, глянь"
+    assert "Как позвать участника" not in task_of(store, settings)
+
+
+@run_async
+async def test_reply_calls_listed_participants_only(client, fake, store, settings):
+    fake.addressing = ADDRESSING
+    fake.skipped = [{"agent": "distill", "name": "Дистилл", "reason": "участник\nвыключен"}]
+    human(fake, client.account, "позови Дистилла", eid=1)
+    await run_wake(
+        SID,
+        client=client,
+        store=store,
+        settings=settings,
+        harness=SayHarness("@distill, глянь. @Эхо — не надо."),
+    )
+    assert fake.turns[-1][1]["text"] == "@distill, глянь. Эхо — не надо."
+    task = task_of(store, settings)
+    # the instruction is the console's own text; the list carries the exact spellings
+    assert "## Как позвать участника (правило Монтагоры):\nтекст правила консоли\n" in task
+    assert "- Дистилл (agent): @distill" in task
+    assert "- Artem Kanarev (human): @Artem Kanarev" in task
+    assert "без обращения" not in task
+    run = store.recent_runs()[0]
+    turn = json.loads((settings.topic_dir(SID) / "runs" / run["exec_id"] / "turn.json").read_text())
+    assert turn["status"] == "posted" and turn["skipped"][0]["agent"] == "distill"
+    # The call woke nobody: the next run is told so, once.
+    fake.skipped = []
+    human(fake, client.account, "ну что?", eid=2)
+    await run_wake(SID, client=client, store=store, settings=settings, harness=SayHarness("жду"))
+    assert "не разбудило агента: Дистилл — участник выключен." in task_of(store, settings)
+    human(fake, client.account, "а теперь?", eid=3)
+    await run_wake(SID, client=client, store=store, settings=settings, harness=SayHarness("жду"))
+    assert "не разбудило" not in task_of(store, settings)
+
+
+def agent_says(fake, account, text, eid):
+    return fake.add_message(SID, text=text, author="GAGENT", kind="agent", to=[account], eid=eid)
+
+
+@run_async
+async def test_agent_is_answered_at_once_but_not_more_often_than_the_pause(
+    client, fake, store, settings
+):
+    from pavuuk.dispatcher import Postpone
+
+    agent_says(fake, client.account, "Pavuuk, ответь", eid=1)
+    status = await run_wake(
+        SID, client=client, store=store, settings=settings, harness=EchoHarness()
+    )
+    assert status == "posted" and len(fake.turns) == 1 and fake.acks == [SID]
+    assert store.recent_runs()[0]["user"] == "GAGENT"  # the calling agent is the accounting key
+    # The agent calls again right away: postponed — nothing posted, acked or consumed.
+    agent_says(fake, client.account, "ещё", eid=2)
+    again = await run_wake(
+        SID, client=client, store=store, settings=settings, harness=EchoHarness()
+    )
+    assert isinstance(again, Postpone) and 290 < again.seconds <= 300
+    assert len(fake.turns) == 1 and fake.acks == [SID]
+    assert store.get_topic(SID).last_event_id == 1 and store.run_counts() == {"posted": 1}
+    # A human is never made to wait, and an answer to a human does not start the pause.
+    human(fake, client.account, "а мне?", eid=3)
+    status = await run_wake(
+        SID, client=client, store=store, settings=settings, harness=EchoHarness()
+    )
+    assert status == "posted" and len(fake.turns) == 2
+    agent_says(fake, client.account, "и ещё", eid=4)
+    again = await run_wake(
+        SID, client=client, store=store, settings=settings, harness=EchoHarness()
+    )
+    assert isinstance(again, Postpone)
+    # When the pause is over the dispatcher resumes the wake.
+    status = await run_wake(
+        SID, client=client, store=store, settings=settings, harness=EchoHarness(), resumed=True
+    )
+    assert status == "posted" and len(fake.turns) == 3 and fake.acks == [SID] * 3
+
+
+@run_async
+async def test_no_pause_when_a_human_calls_too_or_nobody_calls(client, fake, store, settings):
+    fake.add_message(SID, text="мимо", author="GAGENT", kind="agent", to=[], eid=1)
+    fake.add_message(
+        SID, text="сам себе", author=client.account, kind="agent", to=[client.account], eid=2
+    )
+    status = await run_wake(
+        SID, client=client, store=store, settings=settings, harness=EchoHarness()
+    )
+    assert status == "no_address" and fake.turns == []
+    agent_says(fake, client.account, "Pavuuk?", eid=3)
+    human(fake, client.account, "и я спрашиваю", eid=4)
+    status = await run_wake(
+        SID, client=client, store=store, settings=settings, harness=EchoHarness()
+    )
+    assert status == "posted" and len(fake.turns) == 1
+
+
+def test_dispatcher_waits_out_a_postponed_wake_without_holding_a_slot():
+    import asyncio
+
+    from pavuuk.dispatcher import Dispatcher, Postpone
+
+    async def scenario():
+        calls: list[tuple[str, bool]] = []
+
+        async def run_once(sid: str, resumed: bool):
+            calls.append((sid, resumed))
+            return Postpone(0.05) if sid == "agent" and not resumed else "posted"
+
+        d = Dispatcher(run_once, max_concurrent=1)
+        d.enqueue("agent")
+        await asyncio.sleep(0.01)
+        assert d.in_progress("agent")  # asleep, yet the listener must not start a second wake
+        d.enqueue("human")  # the only slot is free while the other topic waits
+        await asyncio.sleep(0.01)
+        assert calls == [("agent", False), ("human", False)]
+        await d.drain()  # shutdown does not wait for the pause
+        assert calls == [("agent", False), ("human", False)] and not d.in_progress("agent")
+        d.enqueue("agent")
+        await asyncio.sleep(0.2)
+        assert calls[-2:] == [("agent", False), ("agent", True)] and d.active == 0
+
+    asyncio.run(scenario())
+
+
+def test_news_in_the_topic_cuts_the_pause_short():
+    import asyncio
+
+    from pavuuk.dispatcher import Dispatcher, Postpone
+
+    async def scenario():
+        calls: list[bool] = []
+
+        async def run_once(sid: str, resumed: bool):
+            calls.append(resumed)
+            return Postpone(30, seen=7) if len(calls) == 1 else "posted"
+
+        d = Dispatcher(run_once)
+        d.enqueue("t")
+        await asyncio.sleep(0.01)
+        d.poke("t", 7)  # the inbox still shows what the wake has read: keep waiting
+        d.poke("t", None)
+        await asyncio.sleep(0.01)
+        assert calls == [False]
+        d.poke("t", 9)  # a new event (a human may have called): look at the topic anew, now
+        await asyncio.sleep(0.01)
+        assert calls == [False, False] and d.active == 0
+        d.poke("t", 11)  # nobody waits: nothing to do
+
+    asyncio.run(scenario())
 
 
 @run_async

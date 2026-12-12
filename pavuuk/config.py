@@ -60,6 +60,8 @@ class Settings:
     # REPLY_PLAIN_TEXT=1 strips markdown to plain text (fallback mode); the console renders markdown
     reply_plain_text: bool = False
     max_attachment_bytes: int = 10 * 1024 * 1024
+    # minimum seconds between our answers to agents in one topic (ADR 0006)
+    agent_reply_pause: float = 300.0
     context_messages: int = (
         10  # last N messages of a topic in the context; full history stays on disk
     )
@@ -119,6 +121,7 @@ class Settings:
             reply_plain_text=os.environ.get("REPLY_PLAIN_TEXT", "1").strip()
             not in ("0", "false", "no"),
             max_attachment_bytes=_int("MAX_ATTACHMENT_BYTES", 10 * 1024 * 1024),
+            agent_reply_pause=_float("AGENT_REPLY_PAUSE", 300.0),
             context_messages=_int("CONTEXT_MESSAGES", 10),
             run_timeout=_float("RUN_TIMEOUT", 1800.0),
             egress_quota_mb=_int("EGRESS_QUOTA_MB", 2048),

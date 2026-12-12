@@ -112,9 +112,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     settings, store, MaintenanceLLM(settings, minter, uds).complete
                 )
 
-            async def run_once(sid: str) -> str:
+            async def run_once(sid: str, resumed: bool = False) -> Any:
                 return await run_wake(
-                    sid, client=client, store=store, settings=settings, harness=harness, notes=notes
+                    sid,
+                    client=client,
+                    store=store,
+                    settings=settings,
+                    harness=harness,
+                    notes=notes,
+                    resumed=resumed,
                 )
 
             dispatcher = Dispatcher(run_once, max_concurrent=settings.max_concurrent_runs)
