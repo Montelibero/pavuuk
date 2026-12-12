@@ -216,6 +216,15 @@ class Store:
         )
         self._db.commit()
 
+    def last_agent_reply(self, sid: str) -> float | None:
+        """When we last answered an agent in this topic (a posted run whose caller is an agent)."""
+        row = self._db.execute(
+            "SELECT MAX(finished) AS ts FROM runs WHERE sid=? AND status IN ('posted', 'error') "
+            "AND user IN (SELECT author FROM events_seen WHERE author_kind='agent')",
+            (sid,),
+        ).fetchone()
+        return row["ts"] if row else None
+
     # -- users (notes) ---------------------------------------------------------------
     def user_seen(self, addr: str, name: str | None, ts: float) -> None:
         if not addr:

@@ -80,7 +80,9 @@ async def listen_forever(
         fresh = [it for it in items if isinstance(it, dict) and it.get("id")]
         busy = [it for it in fresh if dispatcher.in_progress(it["id"])]
         for it in fresh:
-            if it not in busy:
+            if it in busy:
+                dispatcher.poke(it["id"], it.get("last_id"))
+            else:
                 state.last_wake_at = time.time()
                 log.info(
                     "wake: sid=%s from=%s unread=%s preview=%r",

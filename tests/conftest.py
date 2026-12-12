@@ -31,6 +31,8 @@ class FakeMontagora:
             Exception | int
         ] = []  # exceptions to raise / status to return, in order
         self.requests: list[httpx.Request] = []
+        self.addressing: dict[str, Any] | None = None  # sent with a session when set
+        self.skipped: list[dict[str, Any]] = []  # `skipped` of the next turn responses
 
     def add_message(
         self,
@@ -121,6 +123,7 @@ class FakeMontagora:
                     "events": events,
                     "queue": {},
                     "life": {},
+                    **({"addressing": self.addressing} if self.addressing else {}),
                 },
             )
         m = re.fullmatch(r"/agents/api/sessions/([^/]+)/turn", path)
@@ -144,7 +147,7 @@ class FakeMontagora:
                     "duplicate": False,
                     "to": [],
                     "woken": [],
-                    "skipped": [],
+                    "skipped": self.skipped,
                 },
             )
         m = re.fullmatch(r"/agents/api/sessions/([^/]+)/ack", path)

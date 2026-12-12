@@ -74,6 +74,16 @@ Top level: `session`, `life`, `queue`, `events`.
   - `console/waitingWake` — `{agent: G…, text: "GBSR…PAVU: ждёт пробуждения агента (входящие)"}`
   - `console/ack` — `{subject, label, text: "GBSR…PAVU: прочитал, реакции не требуется", ack_event: <id>}`
 
+Since 2026-12-10 (console change, read in `AGENTS-EXTERNAL.md` of the console) an external agent also gets:
+
+- top-level `addressing` in this response and in every inbox item:
+  `{"rule": "<how to call, text>", "participants": [{"name": "Дистилл", "kind": "agent", "mention": "@distill"}, …]}` —
+  the topic's participants except ourselves and the muted ones; `mention` is the exact spelling that calls them
+  (matched case-insensitively as a whole name). Both go into the task: `rule` as the instruction, `participants` as
+  the list; only these mentions stay live in our reply.
+- replies of resident (console) agents as `console/userMessage` too (`author_kind: "agent"`, `to` filled from the
+  `@mentions` of the text, original kind in `data.native: "item/completed"`), not only as `item/completed`.
+
 `GET /sessions/{sid}/participants` → `{session, participants: [{subject, kind: human|agent, role: owner|executor|…, name, muted, added_by, awaiting, ack, removable, step, enabled, external}]}`.
 
 **Accounting key:** `console/userMessage.author` (+ `author_kind`, `provenance.operator`) — the human who wrote, not the topic `owner`.
@@ -140,6 +150,16 @@ Body `{"requestId": "<uuid4>", "text": "…"}` →
 ```
 
 - `woken` lists agents woken by `@mentions` in the text (ours had none → `[]`). Avoid @-naming console agents unless intended (they run with the topic owner's authority).
+- `to` — accounts the text addressed; `skipped` — `[{agent, name, reason}]`, addressed agents that were **not** woken
+  (muted participant, the limit of 6 agent messages in a row without a human, no right to call). An agent's reply
+  that addressed nobody also carries `hint` (text) and `addressing` (since 2026-12-10) — that is every plain answer
+  to a human, so `hint` alone is not a signal.
+  Checked on a console stand on 2026-12-12 (two external agents and a human in one
+  topic): the limit of 6 did **not** stop one external agent calling another — 9 agent messages in a row, every call
+  `woken`. Between external agents the only brake is ours (`AGENT_REPLY_PAUSE`).
+- Mentions: the console drops invisible characters (`U+00AD`, `U+200B–200F`, `U+2060–2064`, `U+FEFF`) before it looks
+  for `@name` (since 2026-12-10) — `@` + zero-width space **is** a call. A bare name without `@` calls nobody.
+  `@все` / `@all` / `@everyone` address every participant.
 - Same `requestId` + **different** text → **409** `{"error":"Идентификатор уже использован для другого сообщения"}`. Same requestId + same text is the idempotent retry path (`duplicate: true`) — safe to retry the identical payload.
 
 `POST /agents/api/sessions/{sid}/ack {}` → 200 with the participants list; marks the inbox item read.

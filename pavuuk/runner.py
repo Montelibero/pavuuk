@@ -18,7 +18,16 @@ from pathlib import Path
 from typing import Any
 
 from .config import Settings
-from .harness import Attachment, Harness, HarnessInput, Message, format_task, sanitize_reply
+from .dispatcher import Postpone
+from .harness import (
+    Attachment,
+    Callee,
+    Harness,
+    HarnessInput,
+    Message,
+    format_task,
+    sanitize_reply,
+)
 from .montagora import AttachmentTooLarge, MontagoraClient, MontagoraError
 from .notes import NoteExtractor
 from .store import Store
@@ -45,8 +54,11 @@ async def run_wake(
     settings: Settings,
     harness: Harness,
     notes: NoteExtractor | None = None,
-) -> str:
-    """Process one inbox item. Returns the run status."""
+    resumed: bool = False,
+) -> str | Postpone:
+    """Process one inbox item. Returns the run status — or `Postpone` when only an agent
+    called us and we answered an agent in this topic less than AGENT_REPLY_PAUSE ago: nothing
+    is stored or acked, the dispatcher runs the wake again with `resumed=True` when it is time."""
     t0 = time.time()
     topic = store.get_topic(sid)
     after = topic.last_event_id if topic else 0
@@ -60,6 +72,15 @@ async def run_wake(
         e for e in sess.get("events") or [] if isinstance(e, dict) and isinstance(e.get("id"), int)
     ]
     max_id = max([e["id"] for e in events], default=topic.last_event_id)
+
+    # 0. Called by an agent and by no human: answer at once, but agents get an answer in a
+    #    topic at most once in AGENT_REPLY_PAUSE (the loop brake of ADR 0006). The resumed wake
+    #    reads the topic afresh, with whatever arrived meanwhile.
+    if not resumed and _agent_call_only(events, client.account, store):
+        wait = (store.last_agent_reply(sid) or 0.0) + settings.agent_reply_pause - time.time()
+        if wait > 0:
+            log.info("sid=%s called by an agent again: answer in %.0fs", sid[:8], wait)
+            return Postpone(wait, seen=max((e["id"] for e in events), default=after))
 
     # 1. Full history -> files under work/history/ (cheap, no LLM); the harness greps them.
     #    If the file lags behind our cursor (topic processed before the history existed),
@@ -116,10 +137,15 @@ async def run_wake(
             )
     store.set_last_event_id(sid, max_id)
 
-    addressed_msgs = [m for m in messages if m.kind == "human" and m.addressed]
+    # Who wakes a run: a message addressed to us by a human or by another agent (ADR 0006).
+    addressed_msgs = [
+        m
+        for m in messages
+        if m.addressed and (m.kind == "human" or (m.kind == "agent" and m.author != client.account))
+    ]
+    status = "nothing" if not messages else "no_address"
     exec_id = uuid.uuid4().hex
     if not addressed_msgs:
-        status = "nothing" if not messages else "no_address"
         store.start_run(exec_id, sid, user=None, harness=None, started=t0)
         store.finish_run(exec_id, status=status, finished=time.time())
         await client.ack(sid)
@@ -132,6 +158,9 @@ async def run_wake(
     attachments = [a for a in attachments if a.event_id in {m.event_id for m in context}]
     humans = {m.author: m.name for m in context if m.kind == "human" and m.author}
     participants = notes.participants(humans) if notes else []
+    callees, call_rule = _callees(sess.get("addressing"))
+    turn_note = settings.topic_dir(sid) / "turn-note.txt"  # left by our previous reply, if any
+    run_notes = [turn_note.read_text(encoding="utf-8")] if turn_note.exists() else []
 
     user = addressed_msgs[-1].author
     run_dir = settings.topic_dir(sid) / "runs" / exec_id
@@ -170,11 +199,17 @@ async def run_wake(
         history_dir=hist_rel,
         session_id=topic.session_id,
         participants=participants,
-        note=(
-            "Диск темы превысил квоту: рабочие файлы удалены (кроме history/ и inbox/)."
-            if cleaned
-            else None
-        ),
+        callees=callees,
+        call_rule=call_rule,
+        note=" ".join(
+            run_notes
+            + (
+                ["Диск темы превысил квоту: рабочие файлы удалены (кроме history/ и inbox/)."]
+                if cleaned
+                else []
+            )
+        )
+        or None,
     )
     (run_dir / "task.md").write_text(
         format_task(inp, plain=settings.reply_plain_text), encoding="utf-8"
@@ -184,7 +219,12 @@ async def run_wake(
     try:
         out = await harness.run(inp)
         session_id = out.session_id
-        reply = sanitize_reply(out.text, settings.max_reply_chars, plain=settings.reply_plain_text)
+        reply = sanitize_reply(
+            out.text,
+            settings.max_reply_chars,
+            plain=settings.reply_plain_text,
+            live=[c.mention for c in callees],
+        )
         # Files the harness left in work/outbox/ go to the topic as attachments (M6).
         attachments, attach_error = await _send_outbox(
             workdir / "outbox", sid, client=client, run_dir=run_dir
@@ -206,8 +246,27 @@ async def run_wake(
     try:
         resp = await client.turn(sid, request_id, reply, attachments=attachments or None)
         log.info(
-            "sid=%s turn -> %s (%d attachments)", sid[:8], resp.get("status"), len(attachments)
+            "sid=%s turn -> %s (%d attachments) to=%d woken=%d skipped=%d",
+            sid[:8],
+            resp.get("status"),
+            len(attachments),
+            len(resp.get("to") or []),
+            len(resp.get("woken") or []),
+            len(resp.get("skipped") or []),
         )
+        # What the console did with our mentions: kept with the run; a call that woke nobody is
+        # told to the model on the next wake (it cannot see the response to its own reply).
+        (run_dir / "turn.json").write_text(
+            json.dumps(
+                {k: resp.get(k) for k in ("status", "to", "woken", "skipped", "hint")},
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        turn_note.unlink(missing_ok=True)
+        skipped = _skipped_note(resp.get("skipped"))
+        if skipped:
+            turn_note.write_text(skipped, encoding="utf-8")
         store.finish_run(
             exec_id, status=status, finished=time.time(), reply_chars=len(reply), error=error
         )
@@ -229,6 +288,63 @@ async def run_wake(
                 notes.spawn(addr, name)
     log.info("sid=%s exec=%s -> %s (%.1fs)", sid[:8], exec_id[:8], status, time.time() - t0)
     return status
+
+
+def _one_line(value: Any, limit: int) -> str:
+    return " ".join(str(value or "").split())[:limit]
+
+
+def _agent_call_only(events: list[dict[str, Any]], account: str, store: Store) -> bool:
+    """Among the new messages addressed to us there is one from an agent and none from a human."""
+    by_agent = False
+    for e in events:
+        if e.get("method") != "console/userMessage" or store.event_seen(e["id"]):
+            continue
+        d = e.get("data") or {}
+        if account not in [str(x) for x in (d.get("to") or [])]:
+            continue
+        if d.get("author_kind") == "human":
+            return False
+        by_agent = by_agent or (d.get("author_kind") == "agent" and d.get("author") != account)
+    return by_agent
+
+
+def _callees(addressing: Any) -> tuple[list[Callee], str | None]:
+    """`addressing` of the session response -> whom the reply may call and the console's rule
+    on how. Names come from the participants themselves (BSN tags): one line each, bounded,
+    at most 30; the rule is the console's text, bounded."""
+    if not isinstance(addressing, dict):
+        return [], None
+    people = addressing.get("participants")
+    out: list[Callee] = []
+    for p in people if isinstance(people, list) else []:
+        if not isinstance(p, dict):
+            continue
+        mention = _one_line(p.get("mention"), 80)
+        if len(mention) < 2 or not mention.startswith("@"):
+            continue
+        out.append(
+            Callee(
+                name=_one_line(p.get("name"), 80) or mention[1:],
+                kind=_one_line(p.get("kind"), 16) or "?",
+                mention=mention,
+            )
+        )
+    rule = addressing.get("rule")
+    return out[:30], (rule.strip()[:2000] or None) if isinstance(rule, str) else None
+
+
+def _skipped_note(skipped: Any) -> str | None:
+    """The console's `skipped[]` of our reply (a call that woke nobody) as a note for the next
+    run; None when everyone we called was woken."""
+    items = [
+        f"{_one_line(s.get('name') or s.get('agent'), 80)} — {_one_line(s.get('reason'), 160)}"
+        for s in (skipped if isinstance(skipped, list) else [])
+        if isinstance(s, dict)
+    ]
+    if not items:
+        return None
+    return "В прошлом ответе обращение не разбудило агента: " + "; ".join(items[:10]) + "."
 
 
 def _select_context(messages: list[Message], limit: int) -> list[Message]:
